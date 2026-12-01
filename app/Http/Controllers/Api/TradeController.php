@@ -20,11 +20,24 @@ class TradeController extends Controller
 {
     public function store(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $isTeamAccount = $user?->role === 'team';
         $validated = $request->validate([
-            'teams' => ['required_without:team_ids', 'array', 'min:2', 'max:4'],
+            'teams' => $isTeamAccount
+                ? ['prohibited']
+                : ['required_without_all:team_ids,target_team_ids', 'array', 'min:2', 'max:4'],
             'teams.*' => ['required', 'integer', 'distinct', 'exists:teams,id'],
-            'team_ids' => ['required_without:teams', 'array', 'min:2', 'max:4'],
+            'team_ids' => $isTeamAccount
+                ? ['prohibited']
+                : ['required_without_all:teams,target_team_ids', 'array', 'min:2', 'max:4'],
             'team_ids.*' => ['required', 'integer', 'distinct', 'exists:teams,id'],
+            'target_team_ids' => [
+                $isTeamAccount ? 'required' : 'sometimes',
+                'array',
+                'min:1',
+                'max:3',
+            ],
+            'target_team_ids.*' => ['required', 'integer', 'distinct', 'exists:teams,id'],
             'players' => ['sometimes', 'array'],
             'players.*.player_id' => ['required', 'integer', 'exists:players,id'],
             'players.*.from_team_id' => ['sometimes', 'integer', 'exists:teams,id'],
@@ -44,14 +57,29 @@ class TradeController extends Controller
             'description' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        $teamIds = array_map('intval', $validated['team_ids'] ?? $validated['teams']);
-        if (count(array_unique($teamIds)) !== count($teamIds)) {
-            throw ValidationException::withMessages(['teams' => 'Select each team only once.']);
+        $targetTeamIds = array_map('intval', $validated['target_team_ids'] ?? []);
+        if ($isTeamAccount) {
+            if (! $user->team_id) {
+                abort(403, 'This account is not associated with a team.');
+            }
+            if (in_array((int) $user->team_id, $targetTeamIds, true)) {
+                throw ValidationException::withMessages([
+                    'target_team_ids' => 'Your assigned team cannot be selected as a trade target.',
+                ]);
+            }
+            $teamIds = [(int) $user->team_id, ...$targetTeamIds];
+        } else {
+            $teamIds = array_map('intval', $validated['team_ids'] ?? $validated['teams'] ?? $targetTeamIds);
         }
-
-        $user = $request->user();
-        if ($user?->role === 'team' && ! in_array((int) $user->team_id, $teamIds, true)) {
-            abort(403, 'Your team must be included in the proposed trade.');
+        if (count(array_unique($teamIds)) !== count($teamIds)) {
+            throw ValidationException::withMessages([
+                $isTeamAccount ? 'target_team_ids' : 'teams' => 'Select each team only once.',
+            ]);
+        }
+        if (count($teamIds) < 2 || count($teamIds) > 4) {
+            throw ValidationException::withMessages([
+                $isTeamAccount ? 'target_team_ids' : 'teams' => 'A trade must include two to four teams.',
+            ]);
         }
 
         $season = Season::current();
@@ -153,7 +181,7 @@ class TradeController extends Controller
         });
 
         return response()->json([
-            'message' => 'Trade submitted for admin review.',
+            'message' => 'Trade proposal submitted. Every participating team must accept before admin review.',
             'trade' => $trade,
         ], 201);
     }
@@ -162,6 +190,8 @@ class TradeController extends Controller
     {
         $trades = Trade::query()
             ->where('status', 'pending')
+            ->whereHas('teams')
+            ->whereDoesntHave('teams', fn ($query) => $query->where('review_status', '!=', 'accepted'))
             ->with([
                 'teams.team',
                 'players.player',
@@ -179,12 +209,105 @@ class TradeController extends Controller
         return response()->json($trades);
     }
 
+    public function teamTrades(Request $request): JsonResponse
+    {
+        $teamId = (int) $request->user()->team_id;
+        if (! $teamId) {
+            abort(403, 'This account is not associated with a team.');
+        }
+
+        $trades = Trade::query()
+            ->where('status', 'pending')
+            ->whereHas('teams', fn ($query) => $query->where('team_id', $teamId))
+            ->with([
+                'teams.team',
+                'players.player',
+                'players.fromTeam',
+                'players.toTeam',
+                'draftPicks.draftPick',
+                'draftPicks.fromTeam',
+                'draftPicks.toTeam',
+                'creator',
+            ])
+            ->orderBy('created_at')
+            ->get()
+            ->map(fn (Trade $trade) => $this->formatTrade($trade));
+
+        return response()->json($trades);
+    }
+
+    public function reviewByTeam(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'decision' => ['required', 'in:accepted,rejected'],
+        ]);
+        $teamId = (int) $request->user()->team_id;
+        if (! $teamId) {
+            abort(403, 'This account is not associated with a team.');
+        }
+
+        $trade = DB::transaction(function () use ($id, $teamId, $validated) {
+            $trade = Trade::query()->lockForUpdate()->findOrFail($id);
+            if ($trade->status !== 'pending') {
+                abort(409, 'This trade is no longer awaiting team review.');
+            }
+
+            $membership = TradeTeam::query()
+                ->where('trade_id', $trade->id)
+                ->where('team_id', $teamId)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $membership) {
+                abort(403, 'Your team is not part of this trade.');
+            }
+            if ($membership->review_status !== 'pending') {
+                abort(409, 'Your team has already reviewed this trade.');
+            }
+
+            $membership->update([
+                'review_status' => $validated['decision'],
+                'reviewed_at' => now(),
+            ]);
+
+            if ($validated['decision'] === 'rejected') {
+                $trade->update(['status' => 'rejected']);
+            }
+
+            return $trade->fresh()->load([
+                'teams.team',
+                'players.player',
+                'players.fromTeam',
+                'players.toTeam',
+                'draftPicks.draftPick',
+                'draftPicks.fromTeam',
+                'draftPicks.toTeam',
+                'creator',
+            ]);
+        });
+
+        return response()->json([
+            'message' => $validated['decision'] === 'accepted'
+                ? 'Your team accepted the trade proposal.'
+                : 'Your team rejected the trade proposal.',
+            'trade' => $this->formatTrade($trade),
+        ]);
+    }
+
     public function approve(Request $request, int $id): JsonResponse
     {
         $trade = DB::transaction(function () use ($request, $id) {
             $trade = Trade::query()->lockForUpdate()->findOrFail($id);
             if ($trade->status !== 'pending') {
                 abort(409, 'This trade has already been reviewed.');
+            }
+            $teamCount = TradeTeam::query()->where('trade_id', $trade->id)->count();
+            if ($teamCount < 2 || $teamCount > 3
+                || TradeTeam::query()
+                    ->where('trade_id', $trade->id)
+                    ->where('review_status', '!=', 'accepted')
+                    ->exists()) {
+                abort(409, 'Every team in the proposal must accept before admin approval.');
             }
 
             $movesByTeams = [];
@@ -302,6 +425,8 @@ class TradeController extends Controller
             'teams' => $trade->teams->map(fn (TradeTeam $entry) => [
                 'id' => $entry->team?->id,
                 'name' => $entry->team?->name,
+                'review_status' => $entry->review_status,
+                'reviewed_at' => $entry->reviewed_at,
             ])->values(),
             'players' => $trade->players->map(fn (TradePlayer $move) => [
                 'id' => $move->player_id,

@@ -65,6 +65,8 @@ class TradeApprovalTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('trade_id');
             $table->unsignedBigInteger('team_id');
+            $table->string('review_status')->default('pending');
+            $table->timestamp('reviewed_at')->nullable();
             $table->timestamps();
         });
         Schema::create('trade_players', function (Blueprint $table) {
@@ -133,19 +135,19 @@ class TradeApprovalTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_four_team_proposal_stays_pending_until_admin_approval(): void
+    public function test_three_team_proposal_stays_pending_until_every_team_accepts(): void
     {
         [$teamIds, $seasonId, $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
         $controller = new TradeController();
         $request = Request::create('/api/trades', 'POST', [
-            'teams' => $teamIds,
+            'target_team_ids' => array_slice($teamIds, 1, 2),
             'players' => [
                 ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
-                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[3]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[1]],
             ],
             'draft_picks' => [
                 ['draft_pick_id' => $pickIds[0], 'to_team_id' => $teamIds[1]],
-                ['draft_pick_id' => $pickIds[1], 'to_team_id' => $teamIds[3]],
+                ['draft_pick_id' => $pickIds[1], 'to_team_id' => $teamIds[1]],
             ],
         ]);
         $request->setUserResolver(fn () => $teamUser);
@@ -162,7 +164,36 @@ class TradeApprovalTest extends TestCase
         ]);
         $this->assertDatabaseHas('draft_picks', ['id' => $pickIds[0], 'team_id' => $teamIds[0]]);
         $this->assertDatabaseCount('transactions', 0);
+        $this->assertDatabaseHas('trade_teams', [
+            'trade_id' => $tradeId,
+            'team_id' => $teamIds[0],
+            'review_status' => 'pending',
+        ]);
+        $this->assertSame([], $controller->pending()->getData(true));
 
+        $blockedApproval = false;
+        try {
+            $controller->approve(new Request(), $tradeId);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $blockedApproval = $exception->getStatusCode() === 409;
+        }
+        $this->assertTrue($blockedApproval);
+        $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'pending']);
+
+        foreach (array_slice($teamIds, 0, 3) as $teamId) {
+            $teamReviewer = new User([
+                'name' => 'Reviewer '.$teamId,
+                'role' => 'team',
+                'team_id' => $teamId,
+            ]);
+            $reviewRequest = Request::create('/api/team/trades/'.$tradeId.'/review', 'POST', [
+                'decision' => 'accepted',
+            ]);
+            $reviewRequest->setUserResolver(fn () => $teamReviewer);
+            $controller->reviewByTeam($reviewRequest, $tradeId);
+        }
+
+        $this->assertCount(1, $controller->pending()->getData(true));
         $approval = $controller->approve(new Request(), $tradeId);
 
         $this->assertSame('approved', $approval->getData(true)['trade']['status']);
@@ -176,11 +207,160 @@ class TradeApprovalTest extends TestCase
         $this->assertDatabaseCount('transaction_players', 2);
     }
 
+    public function test_trade_proposals_cannot_include_more_than_three_targets(): void
+    {
+        [, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $request = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => [2, 3, 4, 5],
+            'players' => [['player_id' => $playerIds[0], 'to_team_id' => 2]],
+        ]);
+        $request->setUserResolver(fn () => $teamUser);
+
+        try {
+            (new TradeController())->store($request);
+            $this->fail('A proposal with four targets should be rejected.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('target_team_ids', $exception->errors());
+        }
+    }
+
+    public function test_three_trade_targets_are_added_to_the_authenticated_proposing_team(): void
+    {
+        [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $request = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => array_slice($teamIds, 1, 3),
+            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+        ]);
+        $request->setUserResolver(fn () => $teamUser);
+
+        $response = (new TradeController())->store($request);
+        $tradeId = $response->getData(true)['trade']['id'];
+
+        $this->assertDatabaseCount('trade_teams', 4);
+        $this->assertDatabaseHas('trade_teams', [
+            'trade_id' => $tradeId,
+            'team_id' => $teamIds[0],
+            'review_status' => 'pending',
+        ]);
+        foreach (array_slice($teamIds, 1, 3) as $teamId) {
+            $this->assertDatabaseHas('trade_teams', [
+                'trade_id' => $tradeId,
+                'team_id' => $teamId,
+                'review_status' => 'pending',
+            ]);
+        }
+    }
+
+    public function test_proposer_cannot_be_submitted_or_selected_as_a_target(): void
+    {
+        [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $controller = new TradeController();
+
+        $selfTargetRequest = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => [$teamIds[0], $teamIds[1]],
+            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+        ]);
+        $selfTargetRequest->setUserResolver(fn () => $teamUser);
+
+        try {
+            $controller->store($selfTargetRequest);
+            $this->fail('The account team must not be selectable as a target.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('target_team_ids', $exception->errors());
+        }
+
+        $forgedProposerRequest = Request::create('/api/trades', 'POST', [
+            'teams' => [$teamIds[1], $teamIds[2]],
+            'target_team_ids' => [$teamIds[2]],
+            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[2]]],
+        ]);
+        $forgedProposerRequest->setUserResolver(fn () => $teamUser);
+
+        try {
+            $controller->store($forgedProposerRequest);
+            $this->fail('A team account must not submit a proposer team ID.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('teams', $exception->errors());
+        }
+    }
+
+    public function test_rejected_team_review_prevents_admin_approval(): void
+    {
+        [$teamIds, $seasonId, $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
+        $request = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => [$teamIds[1]],
+            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+            'draft_picks' => [['draft_pick_id' => $pickIds[0], 'to_team_id' => $teamIds[1]]],
+        ]);
+        $request->setUserResolver(fn () => $teamUser);
+        $controller = new TradeController();
+        $tradeId = $controller->store($request)->getData(true)['trade']['id'];
+
+        $reviewer = new User(['name' => 'Other team', 'role' => 'team', 'team_id' => $teamIds[1]]);
+        $reviewRequest = Request::create('/api/team/trades/'.$tradeId.'/review', 'POST', [
+            'decision' => 'rejected',
+        ]);
+        $reviewRequest->setUserResolver(fn () => $reviewer);
+        $controller->reviewByTeam($reviewRequest, $tradeId);
+
+        $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'rejected']);
+        $this->assertDatabaseHas('trade_teams', [
+            'trade_id' => $tradeId,
+            'team_id' => $teamIds[1],
+            'review_status' => 'rejected',
+        ]);
+        $this->assertSame([], $controller->pending()->getData(true));
+        $this->assertDatabaseHas('team_rosters', [
+            'player_id' => $playerIds[0],
+            'season_id' => $seasonId,
+            'team_id' => $teamIds[0],
+        ]);
+        $this->assertDatabaseHas('draft_picks', ['id' => $pickIds[0], 'team_id' => $teamIds[0]]);
+        $this->assertDatabaseCount('transactions', 0);
+    }
+
+    public function test_only_a_participating_team_can_review_a_proposal(): void
+    {
+        [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $request = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => [$teamIds[1]],
+            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+        ]);
+        $request->setUserResolver(fn () => $teamUser);
+        $controller = new TradeController();
+        $tradeId = $controller->store($request)->getData(true)['trade']['id'];
+
+        $nonParticipant = new User([
+            'name' => 'Unrelated team',
+            'role' => 'team',
+            'team_id' => $teamIds[2],
+        ]);
+        $reviewRequest = Request::create('/api/team/trades/'.$tradeId.'/review', 'POST', [
+            'decision' => 'accepted',
+        ]);
+        $reviewRequest->setUserResolver(fn () => $nonParticipant);
+
+        try {
+            $controller->reviewByTeam($reviewRequest, $tradeId);
+            $this->fail('A non-participating team must not review a trade.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+
+        $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'pending']);
+        $this->assertFalse(
+            DB::table('trade_teams')
+                ->where('trade_id', $tradeId)
+                ->where('team_id', $teamIds[2])
+                ->exists()
+        );
+    }
+
     public function test_declining_a_proposal_leaves_rosters_and_picks_unchanged(): void
     {
         [$teamIds, $seasonId, $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
         $request = Request::create('/api/trades', 'POST', [
-            'teams' => array_slice($teamIds, 0, 2),
+            'target_team_ids' => [$teamIds[1]],
             'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
             'draft_picks' => [['draft_pick_id' => $pickIds[0], 'to_team_id' => $teamIds[1]]],
         ]);
