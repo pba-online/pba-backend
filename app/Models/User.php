@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
+use App\Models\Team;
 
 /**
  * @property int $id
@@ -54,6 +55,22 @@ class User extends Authenticatable
         return $this->belongsTo(Team::class);
     }
 
+    public function getTeamIdAttribute(mixed $value): ?int
+    {
+        if ($value !== null) {
+            return (int) $value;
+        }
+
+        $teamName = trim((string) ($this->attributes['team_name'] ?? ''));
+        if ($teamName === '') {
+            return null;
+        }
+
+        $teamId = Team::query()->where('name', $teamName)->value('id');
+
+        return $teamId === null ? null : (int) $teamId;
+    }
+
     public function isAdmin(): bool
     {
         return $this->role === 'admin';
@@ -66,13 +83,17 @@ class User extends Authenticatable
 
     public function toAuthArray(): array
     {
+        $team = $this->team_id === null
+            ? null
+            : Team::query()->find($this->team_id);
+
         return [
             'id' => $this->id,
             'name' => $this->name,
             'email' => $this->email,
             'role' => $this->role,
             'team_id' => $this->team_id,
-            'team_name' => $this->team?->name,
+            'team_name' => $team?->name ?? ($this->attributes['team_name'] ?? null),
         ];
     }
     public function getAuthPassword()

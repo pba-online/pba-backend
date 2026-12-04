@@ -29,6 +29,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/team/coaches/staff', [RosterController::class, 'teamCoaches'])->middleware('role:team');
     Route::get('/team/trades', [TradeController::class, 'teamTrades'])->middleware('role:team');
     Route::post('/team/trades/{id}/review', [TradeController::class, 'reviewByTeam'])->middleware('role:team');
+    Route::get('/trades/rules', [TradeController::class, 'rules'])->middleware('role:admin,team');
     Route::get('/trades/pending', [TradeController::class, 'pending'])->middleware('role:admin');
     Route::post('/trades/{id}/approve', [TradeController::class, 'approve'])->middleware('role:admin');
     Route::post('/trades/{id}/decline', [TradeController::class, 'decline'])->middleware('role:admin');

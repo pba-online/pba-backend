@@ -24,7 +24,19 @@ class Trade extends Model
         'description',
         'status',
         'created_by',
+        'side_a_total',
+        'side_b_total',
+        'salary_difference',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'side_a_total' => 'integer',
+            'side_b_total' => 'integer',
+            'salary_difference' => 'integer',
+        ];
+    }
 
     public function season(): BelongsTo
     {

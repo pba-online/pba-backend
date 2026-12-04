@@ -41,6 +41,22 @@ class TradeApprovalTest extends TestCase
             $table->unsignedBigInteger('season_id');
             $table->timestamps();
         });
+        Schema::create('contracts', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('team_id');
+            $table->unsignedBigInteger('player_id')->nullable();
+            $table->string('type')->default('player');
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+        Schema::create('contract_years', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('contract_id');
+            $table->unsignedBigInteger('season_id');
+            $table->bigInteger('salary');
+            $table->unsignedTinyInteger('year_number')->nullable();
+            $table->timestamps();
+        });
         Schema::create('draft_picks', function (Blueprint $table) {
             $table->id();
             $table->string('year');
@@ -59,6 +75,9 @@ class TradeApprovalTest extends TestCase
             $table->text('description')->nullable();
             $table->string('status')->default('completed');
             $table->unsignedBigInteger('created_by')->nullable();
+            $table->bigInteger('side_a_total')->nullable();
+            $table->bigInteger('side_b_total')->nullable();
+            $table->bigInteger('salary_difference')->nullable();
             $table->timestamps();
         });
         Schema::create('trade_teams', function (Blueprint $table) {
@@ -110,6 +129,7 @@ class TradeApprovalTest extends TestCase
             $table->string('password_hash')->nullable();
             $table->string('role')->nullable();
             $table->unsignedBigInteger('team_id')->nullable();
+            $table->string('team_name')->nullable();
         });
     }
 
@@ -123,6 +143,8 @@ class TradeApprovalTest extends TestCase
             'trade_teams',
             'trades',
             'draft_picks',
+            'contract_years',
+            'contracts',
             'team_rosters',
             'players',
             'seasons',
@@ -135,19 +157,19 @@ class TradeApprovalTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_three_team_proposal_stays_pending_until_every_team_accepts(): void
+    public function test_two_team_proposal_stays_pending_until_both_teams_accept(): void
     {
         [$teamIds, $seasonId, $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
         $controller = new TradeController();
         $request = Request::create('/api/trades', 'POST', [
-            'target_team_ids' => array_slice($teamIds, 1, 2),
+            'target_team_ids' => [$teamIds[1]],
             'players' => [
                 ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
-                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
             ],
             'draft_picks' => [
                 ['draft_pick_id' => $pickIds[0], 'to_team_id' => $teamIds[1]],
-                ['draft_pick_id' => $pickIds[1], 'to_team_id' => $teamIds[1]],
+                ['draft_pick_id' => $pickIds[1], 'to_team_id' => $teamIds[0]],
             ],
         ]);
         $request->setUserResolver(fn () => $teamUser);
@@ -157,6 +179,12 @@ class TradeApprovalTest extends TestCase
 
         $this->assertSame(201, $response->getStatusCode());
         $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'pending']);
+        $this->assertDatabaseHas('trades', [
+            'id' => $tradeId,
+            'side_a_total' => 750000,
+            'side_b_total' => 830000,
+            'salary_difference' => 80000,
+        ]);
         $this->assertDatabaseHas('team_rosters', [
             'player_id' => $playerIds[0],
             'season_id' => $seasonId,
@@ -180,7 +208,7 @@ class TradeApprovalTest extends TestCase
         $this->assertTrue($blockedApproval);
         $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'pending']);
 
-        foreach (array_slice($teamIds, 0, 3) as $teamId) {
+        foreach (array_slice($teamIds, 0, 2) as $teamId) {
             $teamReviewer = new User([
                 'name' => 'Reviewer '.$teamId,
                 'role' => 'team',
@@ -202,53 +230,147 @@ class TradeApprovalTest extends TestCase
             'season_id' => $seasonId,
             'team_id' => $teamIds[1],
         ]);
+        $this->assertDatabaseHas('team_rosters', [
+            'player_id' => $playerIds[1],
+            'season_id' => $seasonId,
+            'team_id' => $teamIds[0],
+        ]);
         $this->assertDatabaseHas('draft_picks', ['id' => $pickIds[0], 'team_id' => $teamIds[1]]);
+        $this->assertDatabaseHas('draft_picks', ['id' => $pickIds[1], 'team_id' => $teamIds[0]]);
         $this->assertDatabaseCount('transactions', 2);
         $this->assertDatabaseCount('transaction_players', 2);
     }
 
-    public function test_trade_proposals_cannot_include_more_than_three_targets(): void
+    public function test_salary_matching_rules_are_loaded_from_configuration(): void
     {
-        [, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $response = (new TradeController())->rules();
+
+        $this->assertSame(
+            config('trades.salary_matching'),
+            $response->getData(true)['salary_matching']
+        );
+    }
+
+    public function test_legacy_team_account_resolves_team_name_to_team_id(): void
+    {
+        [$teamIds, , , , $teamUser] = $this->createLeagueAssets();
+        DB::table('accounts')->where('id', $teamUser->id)->update([
+            'team_id' => null,
+            'team_name' => 'Team 1',
+        ]);
+        $teamUser->refresh();
+
+        $this->assertSame($teamIds[0], $teamUser->team_id);
+        $this->assertSame($teamIds[0], $teamUser->toAuthArray()['team_id']);
+        $this->assertSame('Team 1', $teamUser->toAuthArray()['team_name']);
+    }
+
+    public function test_trade_proposal_can_include_two_target_teams(): void
+    {
+        [$teamIds, , $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
         $request = Request::create('/api/trades', 'POST', [
-            'target_team_ids' => [2, 3, 4, 5],
-            'players' => [['player_id' => $playerIds[0], 'to_team_id' => 2]],
+            'target_team_ids' => array_slice($teamIds, 1, 2),
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
+            'draft_picks' => [
+                ['draft_pick_id' => $pickIds[1], 'to_team_id' => $teamIds[0]],
+                ['draft_pick_id' => DB::table('draft_picks')->insertGetId([
+                    'year' => '2026',
+                    'round' => 1,
+                    'team_id' => $teamIds[2],
+                ]), 'to_team_id' => $teamIds[0]],
+            ],
         ]);
         $request->setUserResolver(fn () => $teamUser);
 
-        try {
-            (new TradeController())->store($request);
-            $this->fail('A proposal with four targets should be rejected.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
-            $this->assertArrayHasKey('target_team_ids', $exception->errors());
-        }
+        $response = (new TradeController())->store($request);
+
+        $this->assertSame(201, $response->getStatusCode());
+        $this->assertDatabaseCount('trade_teams', 3);
     }
 
-    public function test_three_trade_targets_are_added_to_the_authenticated_proposing_team(): void
+    public function test_single_trade_target_is_added_to_the_authenticated_proposing_team(): void
     {
         [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
         $request = Request::create('/api/trades', 'POST', [
-            'target_team_ids' => array_slice($teamIds, 1, 3),
-            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+            'target_team_ids' => [$teamIds[1]],
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
         ]);
         $request->setUserResolver(fn () => $teamUser);
 
         $response = (new TradeController())->store($request);
         $tradeId = $response->getData(true)['trade']['id'];
 
-        $this->assertDatabaseCount('trade_teams', 4);
+        $this->assertDatabaseCount('trade_teams', 2);
         $this->assertDatabaseHas('trade_teams', [
             'trade_id' => $tradeId,
             'team_id' => $teamIds[0],
             'review_status' => 'pending',
         ]);
-        foreach (array_slice($teamIds, 1, 3) as $teamId) {
-            $this->assertDatabaseHas('trade_teams', [
-                'trade_id' => $tradeId,
-                'team_id' => $teamId,
-                'review_status' => 'pending',
-            ]);
+        $this->assertDatabaseHas('trade_teams', [
+            'trade_id' => $tradeId,
+            'team_id' => $teamIds[1],
+            'review_status' => 'pending',
+        ]);
+    }
+
+    public function test_salary_matching_rejects_a_difference_over_the_hundreds_tolerance(): void
+    {
+        [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $contractId = DB::table('contracts')->where('player_id', $playerIds[1])->value('id');
+        DB::table('contract_years')
+            ->where('contract_id', $contractId)
+            ->update(['salary' => 850000]);
+
+        $request = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => [$teamIds[1]],
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
+        ]);
+        $request->setUserResolver(fn () => $teamUser);
+
+        try {
+            (new TradeController())->store($request);
+            $this->fail('A salary difference over the configured limit should be rejected.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertSame(
+                'Salaries not matched: difference is ₱100,000. Maximum allowed is ₱99,999.',
+                $exception->errors()['salary_matching'][0]
+            );
         }
+    }
+
+    public function test_salary_matching_uses_the_million_tolerance_for_the_larger_side(): void
+    {
+        [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
+        $salaries = [950000, 1020000];
+        foreach ($playerIds as $index => $playerId) {
+            $contractId = DB::table('contracts')->where('player_id', $playerId)->value('id');
+            DB::table('contract_years')
+                ->where('contract_id', $contractId)
+                ->update(['salary' => $salaries[$index]]);
+        }
+
+        $request = Request::create('/api/trades', 'POST', [
+            'target_team_ids' => [$teamIds[1]],
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
+        ]);
+        $request->setUserResolver(fn () => $teamUser);
+
+        $response = (new TradeController())->store($request);
+
+        $this->assertSame(201, $response->getStatusCode());
+        $this->assertSame(70000, $response->getData(true)['trade']['salary_difference']);
     }
 
     public function test_proposer_cannot_be_submitted_or_selected_as_a_target(): void
@@ -289,7 +411,10 @@ class TradeApprovalTest extends TestCase
         [$teamIds, $seasonId, $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
         $request = Request::create('/api/trades', 'POST', [
             'target_team_ids' => [$teamIds[1]],
-            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
             'draft_picks' => [['draft_pick_id' => $pickIds[0], 'to_team_id' => $teamIds[1]]],
         ]);
         $request->setUserResolver(fn () => $teamUser);
@@ -324,7 +449,10 @@ class TradeApprovalTest extends TestCase
         [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
         $request = Request::create('/api/trades', 'POST', [
             'target_team_ids' => [$teamIds[1]],
-            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
         ]);
         $request->setUserResolver(fn () => $teamUser);
         $controller = new TradeController();
@@ -361,7 +489,10 @@ class TradeApprovalTest extends TestCase
         [$teamIds, $seasonId, $playerIds, $pickIds, $teamUser] = $this->createLeagueAssets();
         $request = Request::create('/api/trades', 'POST', [
             'target_team_ids' => [$teamIds[1]],
-            'players' => [['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]]],
+            'players' => [
+                ['player_id' => $playerIds[0], 'to_team_id' => $teamIds[1]],
+                ['player_id' => $playerIds[1], 'to_team_id' => $teamIds[0]],
+            ],
             'draft_picks' => [['draft_pick_id' => $pickIds[0], 'to_team_id' => $teamIds[1]]],
         ]);
         $request->setUserResolver(fn () => $teamUser);
@@ -389,7 +520,7 @@ class TradeApprovalTest extends TestCase
         $playerIds = [];
         $pickIds = [];
 
-        foreach ([0, 2] as $index => $teamIndex) {
+        foreach ([0, 1] as $index => $teamIndex) {
             $playerIds[] = DB::table('players')->insertGetId([
                 'first_name' => 'Player',
                 'last_name' => (string) ($index + 1),
@@ -399,11 +530,50 @@ class TradeApprovalTest extends TestCase
                 'player_id' => $playerIds[$index],
                 'season_id' => $seasonId,
             ]);
+            $contractId = DB::table('contracts')->insertGetId([
+                'team_id' => $teamIds[$teamIndex],
+                'player_id' => $playerIds[$index],
+                'type' => 'player',
+                'is_active' => true,
+            ]);
+            DB::table('contract_years')->insert([
+                'contract_id' => $contractId,
+                'season_id' => $seasonId,
+                'salary' => $index === 0 ? 750000 : 830000,
+                'year_number' => 1,
+            ]);
             $pickIds[] = DB::table('draft_picks')->insertGetId([
                 'year' => '2026',
                 'round' => 1,
                 'team_id' => $teamIds[$teamIndex],
             ]);
+        }
+
+        foreach ([0, 1, 2] as $teamIndex) {
+            $rosterPlayers = $teamIndex === 2 ? 13 : 12;
+            for ($index = 0; $index < $rosterPlayers; $index++) {
+                $playerId = DB::table('players')->insertGetId([
+                    'first_name' => 'Roster',
+                    'last_name' => $teamIndex.'-'.$index,
+                ]);
+                DB::table('team_rosters')->insert([
+                    'team_id' => $teamIds[$teamIndex],
+                    'player_id' => $playerId,
+                    'season_id' => $seasonId,
+                ]);
+                $contractId = DB::table('contracts')->insertGetId([
+                    'team_id' => $teamIds[$teamIndex],
+                    'player_id' => $playerId,
+                    'type' => 'player',
+                    'is_active' => true,
+                ]);
+                DB::table('contract_years')->insert([
+                    'contract_id' => $contractId,
+                    'season_id' => $seasonId,
+                    'salary' => 0,
+                    'year_number' => 1,
+                ]);
+            }
         }
 
         $accountId = DB::table('accounts')->insertGetId([

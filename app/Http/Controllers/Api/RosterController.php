@@ -12,6 +12,7 @@ use App\Models\TeamCoach;
 use App\Models\TeamRoster;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class RosterController extends Controller
 {
@@ -47,11 +48,20 @@ class RosterController extends Controller
             ->get()
             ->keyBy('player_id');
 
-        $contracts = Contract::query()
+        $contractQuery = Contract::query()
             ->with('years')
-            ->where('contract_type', 'player')
-            ->where('status', 'active')
-            ->whereIn('player_id', $playerIds)
+            ->whereNotNull('player_id')
+            ->whereIn('player_id', $playerIds);
+        if (Schema::hasColumn('contracts', 'type')) {
+            $contractQuery->where('type', 'player');
+        }
+        if (Schema::hasColumn('contracts', 'is_active')) {
+            $contractQuery->where('is_active', true);
+        } elseif (Schema::hasColumn('contracts', 'status')) {
+            $contractQuery->where('status', 'active');
+        }
+
+        $contracts = $contractQuery
             ->get()
             ->keyBy('player_id');
 

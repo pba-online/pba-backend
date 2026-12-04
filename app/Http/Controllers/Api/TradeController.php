@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Contract;
 use App\Models\DraftPick;
 use App\Models\Season;
 use App\Models\TeamRoster;
@@ -18,6 +19,17 @@ use Illuminate\Validation\ValidationException;
 
 class TradeController extends Controller
 {
+    public function rules(): JsonResponse
+    {
+        return response()->json([
+            'salary_cap' => config('trades.salary_cap'),
+            'hard_cap' => config('trades.hard_cap'),
+            'roster_min' => config('trades.roster_min'),
+            'roster_max' => config('trades.roster_max'),
+            'salary_matching' => config('trades.salary_matching'),
+        ]);
+    }
+
     public function store(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -25,17 +37,17 @@ class TradeController extends Controller
         $validated = $request->validate([
             'teams' => $isTeamAccount
                 ? ['prohibited']
-                : ['required_without_all:team_ids,target_team_ids', 'array', 'min:2', 'max:4'],
+                : ['required_without_all:team_ids,target_team_ids', 'array', 'min:2', 'max:3'],
             'teams.*' => ['required', 'integer', 'distinct', 'exists:teams,id'],
             'team_ids' => $isTeamAccount
                 ? ['prohibited']
-                : ['required_without_all:teams,target_team_ids', 'array', 'min:2', 'max:4'],
+                : ['required_without_all:teams,target_team_ids', 'array', 'min:2', 'max:3'],
             'team_ids.*' => ['required', 'integer', 'distinct', 'exists:teams,id'],
             'target_team_ids' => [
                 $isTeamAccount ? 'required' : 'sometimes',
                 'array',
                 'min:1',
-                'max:3',
+                'max:2',
             ],
             'target_team_ids.*' => ['required', 'integer', 'distinct', 'exists:teams,id'],
             'players' => ['sometimes', 'array'],
@@ -76,9 +88,9 @@ class TradeController extends Controller
                 $isTeamAccount ? 'target_team_ids' : 'teams' => 'Select each team only once.',
             ]);
         }
-        if (count($teamIds) < 2 || count($teamIds) > 4) {
+        if (count($teamIds) < 2 || count($teamIds) > 3) {
             throw ValidationException::withMessages([
-                $isTeamAccount ? 'target_team_ids' : 'teams' => 'A trade must include two to four teams.',
+                $isTeamAccount ? 'target_team_ids' : 'teams' => 'A trade must include two or three teams.',
             ]);
         }
 
@@ -132,12 +144,121 @@ class TradeController extends Controller
             throw ValidationException::withMessages(['trade' => 'Trade must include players or draft picks.']);
         }
 
-        $trade = DB::transaction(function () use ($request, $teamIds, $moves, $pickMoves, $validated, $seasonId) {
+        $playerCounts = array_fill_keys($teamIds, 0);
+        $itemCounts = array_fill_keys($teamIds, 0);
+        $currentPayroll = array_fill_keys($teamIds, 0);
+        $outgoingSalary = array_fill_keys($teamIds, 0);
+        $incomingSalary = array_fill_keys($teamIds, 0);
+        $incomingPlayers = array_fill_keys($teamIds, 0);
+        $rosters = TeamRoster::query()
+            ->where('season_id', $seasonId)
+            ->whereIn('team_id', $teamIds)
+            ->get()
+            ->groupBy('team_id');
+        $contracts = Contract::query()
+            ->with('years')
+            ->where('type', 'player')
+            ->where('is_active', true)
+            ->whereIn('team_id', $teamIds)
+            ->get()
+            ->keyBy(fn (Contract $contract) => $contract->team_id.':'.$contract->player_id);
+
+        foreach ($teamIds as $teamId) {
+            foreach ($rosters->get($teamId, collect()) as $roster) {
+                $salary = $this->contractSalary(
+                    $contracts->get($teamId.':'.$roster->player_id),
+                    $seasonId
+                );
+                $currentPayroll[$teamId] += $salary ?? 0;
+            }
+        }
+
+        foreach ($moves as $move) {
+            $fromTeamId = $move['from_team_id'];
+            $playerCounts[$fromTeamId]++;
+            $itemCounts[$fromTeamId]++;
+            $contract = $contracts->get($fromTeamId.':'.$move['player_id']);
+            $salary = $this->contractSalary($contract, $seasonId);
+            if ($salary === null) {
+                throw ValidationException::withMessages([
+                    'salary_matching' => 'A player salary is missing, so this trade cannot be validated.',
+                ]);
+            }
+            $outgoingSalary[$fromTeamId] += $salary;
+            $incomingSalary[$move['to_team_id']] += $salary;
+            $incomingPlayers[$move['to_team_id']]++;
+        }
+
+        foreach ($pickMoves as $move) {
+            $itemCounts[$move['from_team_id']]++;
+        }
+
+        foreach ($teamIds as $teamId) {
+            if ($itemCounts[$teamId] === 0) {
+                throw ValidationException::withMessages([
+                    'trade' => 'Every participating team must offer at least one player or draft pick.',
+                ]);
+            }
+        }
+
+        $sideATotal = $outgoingSalary[$teamIds[0]];
+        $sideBTotal = array_sum(array_slice($outgoingSalary, 1, null, true));
+        $salaryDifference = abs($sideATotal - $sideBTotal);
+        $salaryRules = config('trades.salary_matching');
+        $largerTotal = max($sideATotal, $sideBTotal);
+        $allowedDifference = $largerTotal < $salaryRules['match_threshold']
+            ? $salaryRules['tolerance_hundreds']
+            : $salaryRules['tolerance_millions'];
+
+        if ($salaryDifference > $allowedDifference) {
+            throw ValidationException::withMessages([
+                'salary_matching' => sprintf(
+                    'Salaries not matched: difference is ₱%s. Maximum allowed is ₱%s.',
+                    number_format($salaryDifference),
+                    number_format($allowedDifference)
+                ),
+            ]);
+        }
+
+        $rosterMinimum = (int) config('trades.roster_min');
+        $rosterMaximum = (int) config('trades.roster_max');
+        $hardCap = (int) config('trades.hard_cap');
+        foreach ($teamIds as $teamId) {
+            $payrollAfter = $currentPayroll[$teamId] - $outgoingSalary[$teamId] + $incomingSalary[$teamId];
+            if ($payrollAfter > $hardCap) {
+                throw ValidationException::withMessages([
+                    'hard_cap' => 'Exceeds hard cap for team '.$teamId.'.',
+                ]);
+            }
+
+            $rosterAfter = $rosters->get($teamId, collect())->count()
+                - $playerCounts[$teamId] + $incomingPlayers[$teamId];
+            if ($rosterAfter < $rosterMinimum || $rosterAfter > $rosterMaximum) {
+                throw ValidationException::withMessages([
+                    'roster' => 'Roster after the trade must be between '.$rosterMinimum.' and '.$rosterMaximum.' players for team '.$teamId.'.',
+                ]);
+            }
+        }
+
+        $trade = DB::transaction(function () use (
+            $request,
+            $teamIds,
+            $moves,
+            $pickMoves,
+            $validated,
+            $seasonId,
+            $sideATotal,
+            $sideBTotal,
+            $salaryDifference
+        ) {
             $trade = Trade::query()->create([
                 'season_id' => $seasonId,
                 'description' => $validated['description'] ?? null,
                 'status' => 'pending',
                 'created_by' => $request->user()?->id,
+                'side_a_total' => $sideATotal,
+                'side_b_total' => $sideBTotal,
+                'salary_difference' => $salaryDifference,
             ]);
 
             foreach ($teamIds as $teamId) {
@@ -414,6 +535,16 @@ class TradeController extends Controller
         $seenAssets[$assetId] = true;
     }
 
+    private function contractSalary(?Contract $contract, ?int $seasonId): ?int
+    {
+        $salaryYear = $seasonId
+            ? $contract?->years->firstWhere('season_id', $seasonId)
+            : null;
+        $salaryYear ??= $contract?->years->sortBy('year_number')->first();
+
+        return $salaryYear?->salary === null ? null : (int) $salaryYear->salary;
+    }
+
     private function formatTrade(Trade $trade): array
     {
         return [
@@ -422,6 +553,9 @@ class TradeController extends Controller
             'description' => $trade->description,
             'created_at' => $trade->created_at,
             'created_by' => $trade->creator?->name,
+            'side_a_total' => $trade->side_a_total,
+            'side_b_total' => $trade->side_b_total,
+            'salary_difference' => $trade->salary_difference,
             'teams' => $trade->teams->map(fn (TradeTeam $entry) => [
                 'id' => $entry->team?->id,
                 'name' => $entry->team?->name,
