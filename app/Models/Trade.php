@@ -24,6 +24,7 @@ class Trade extends Model
         'description',
         'status',
         'created_by',
+        'admin_reason',
         'side_a_total',
         'side_b_total',
         'salary_difference',

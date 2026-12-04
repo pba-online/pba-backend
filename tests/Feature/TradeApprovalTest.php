@@ -78,6 +78,7 @@ class TradeApprovalTest extends TestCase
             $table->bigInteger('side_a_total')->nullable();
             $table->bigInteger('side_b_total')->nullable();
             $table->bigInteger('salary_difference')->nullable();
+            $table->text('admin_reason')->nullable();
             $table->timestamps();
         });
         Schema::create('trade_teams', function (Blueprint $table) {
@@ -95,6 +96,19 @@ class TradeApprovalTest extends TestCase
             $table->unsignedBigInteger('from_team_id');
             $table->unsignedBigInteger('to_team_id');
             $table->timestamps();
+        });
+        Schema::create('notifications', function (Blueprint $table) {
+            $table->id();
+            $table->uuid('user_id')->nullable();
+            $table->unsignedBigInteger('team_id');
+            $table->unsignedBigInteger('trade_id')->nullable();
+            $table->string('type', 50);
+            $table->string('title');
+            $table->text('message')->nullable();
+            $table->unsignedBigInteger('game_id')->nullable();
+            $table->boolean('is_read')->default(false);
+            $table->timestamp('read_at')->nullable();
+            $table->timestamp('created_at')->useCurrent();
         });
         Schema::create('trade_draft_picks', function (Blueprint $table) {
             $table->id();
@@ -138,6 +152,7 @@ class TradeApprovalTest extends TestCase
         foreach ([
             'transaction_players',
             'transactions',
+            'notifications',
             'trade_draft_picks',
             'trade_players',
             'trade_teams',
@@ -178,6 +193,32 @@ class TradeApprovalTest extends TestCase
         $tradeId = $response->getData(true)['trade']['id'];
 
         $this->assertSame(201, $response->getStatusCode());
+        $this->assertDatabaseHas('notifications', [
+            'team_id' => $teamIds[1],
+            'trade_id' => $tradeId,
+            'type' => 'proposal',
+            'title' => 'Trade proposal',
+            'is_read' => false,
+        ]);
+        $recipientUser = new User(['role' => 'team', 'team_id' => $teamIds[1]]);
+        $notificationsRequest = Request::create('/api/team/notifications', 'GET');
+        $notificationsRequest->setUserResolver(fn () => $recipientUser);
+        $notificationResponse = $controller->notifications($notificationsRequest)->getData(true);
+        $this->assertSame(1, $notificationResponse['unread_count']);
+        $notificationId = DB::table('notifications')
+            ->where('team_id', $teamIds[1])
+            ->value('id');
+        $readRequest = Request::create('/api/team/notifications/'.$notificationId.'/read', 'POST');
+        $readRequest->setUserResolver(fn () => $recipientUser);
+        $controller->markNotificationRead($readRequest, $notificationId);
+        $this->assertDatabaseHas('notifications', [
+            'id' => $notificationId,
+            'is_read' => true,
+        ]);
+        $this->assertSame(
+            0,
+            $controller->notifications($notificationsRequest)->getData(true)['unread_count']
+        );
         $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'pending']);
         $this->assertDatabaseHas('trades', [
             'id' => $tradeId,
@@ -195,6 +236,11 @@ class TradeApprovalTest extends TestCase
         $this->assertDatabaseHas('trade_teams', [
             'trade_id' => $tradeId,
             'team_id' => $teamIds[0],
+            'review_status' => 'accepted',
+        ]);
+        $this->assertDatabaseHas('trade_teams', [
+            'trade_id' => $tradeId,
+            'team_id' => $teamIds[1],
             'review_status' => 'pending',
         ]);
         $this->assertSame([], $controller->pending()->getData(true));
@@ -208,7 +254,7 @@ class TradeApprovalTest extends TestCase
         $this->assertTrue($blockedApproval);
         $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'pending']);
 
-        foreach (array_slice($teamIds, 0, 2) as $teamId) {
+        foreach (array_slice($teamIds, 1, 1) as $teamId) {
             $teamReviewer = new User([
                 'name' => 'Reviewer '.$teamId,
                 'role' => 'team',
@@ -310,7 +356,7 @@ class TradeApprovalTest extends TestCase
         $this->assertDatabaseHas('trade_teams', [
             'trade_id' => $tradeId,
             'team_id' => $teamIds[0],
-            'review_status' => 'pending',
+            'review_status' => 'accepted',
         ]);
         $this->assertDatabaseHas('trade_teams', [
             'trade_id' => $tradeId,
@@ -319,7 +365,7 @@ class TradeApprovalTest extends TestCase
         ]);
     }
 
-    public function test_salary_matching_rejects_a_difference_over_the_hundreds_tolerance(): void
+    public function test_salary_mismatch_is_saved_as_an_admin_approval_warning(): void
     {
         [$teamIds, , $playerIds, , $teamUser] = $this->createLeagueAssets();
         $contractId = DB::table('contracts')->where('player_id', $playerIds[1])->value('id');
@@ -336,15 +382,16 @@ class TradeApprovalTest extends TestCase
         ]);
         $request->setUserResolver(fn () => $teamUser);
 
-        try {
-            (new TradeController())->store($request);
-            $this->fail('A salary difference over the configured limit should be rejected.');
-        } catch (\Illuminate\Validation\ValidationException $exception) {
-            $this->assertSame(
-                'Salaries not matched: difference is ₱100,000. Maximum allowed is ₱99,999.',
-                $exception->errors()['salary_matching'][0]
-            );
-        }
+        $controller = new TradeController();
+        $tradeId = $controller->store($request)->getData(true)['trade']['id'];
+        $reviewer = new User(['name' => 'Other team', 'role' => 'team', 'team_id' => $teamIds[1]]);
+        $reviewRequest = Request::create('/api/team/trades/'.$tradeId.'/review', 'POST', ['decision' => 'accepted']);
+        $reviewRequest->setUserResolver(fn () => $reviewer);
+        $controller->reviewByTeam($reviewRequest, $tradeId);
+
+        $pending = $controller->pending()->getData(true);
+        $this->assertSame($tradeId, $pending[0]['id']);
+        $this->assertContains('Team salaries do not match within the configured trade tolerance.', $pending[0]['approval_warnings']);
     }
 
     public function test_salary_matching_uses_the_million_tolerance_for_the_larger_side(): void
@@ -428,7 +475,7 @@ class TradeApprovalTest extends TestCase
         $reviewRequest->setUserResolver(fn () => $reviewer);
         $controller->reviewByTeam($reviewRequest, $tradeId);
 
-        $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'rejected']);
+        $this->assertDatabaseHas('trades', ['id' => $tradeId, 'status' => 'declined']);
         $this->assertDatabaseHas('trade_teams', [
             'trade_id' => $tradeId,
             'team_id' => $teamIds[1],
@@ -498,9 +545,16 @@ class TradeApprovalTest extends TestCase
         $request->setUserResolver(fn () => $teamUser);
         $tradeId = (new TradeController())->store($request)->getData(true)['trade']['id'];
 
-        $response = (new TradeController())->decline($tradeId);
+        $reviewer = new User(['name' => 'Other team', 'role' => 'team', 'team_id' => $teamIds[1]]);
+        $reviewRequest = Request::create('/api/team/trades/'.$tradeId.'/review', 'POST', ['decision' => 'accepted']);
+        $reviewRequest->setUserResolver(fn () => $reviewer);
+        $controller = new TradeController();
+        $controller->reviewByTeam($reviewRequest, $tradeId);
+        $adminRequest = Request::create('/api/trades/'.$tradeId.'/decline', 'POST', ['reason' => 'Roster issue']);
+        $response = $controller->decline($adminRequest, $tradeId);
 
-        $this->assertSame('declined', $response->getData(true)['trade']['status']);
+        $this->assertSame('rejected_by_admin', $response->getData(true)['trade']['status']);
+        $this->assertSame('Roster issue', $response->getData(true)['trade']['admin_reason']);
         $this->assertDatabaseHas('team_rosters', [
             'player_id' => $playerIds[0],
             'season_id' => $seasonId,

@@ -15,6 +15,17 @@ use Illuminate\Validation\ValidationException;
 
 class PlayerController extends Controller
 {
+    private const PLAYER_TYPES = [
+        '3PT', 'Mid Range', 'Handoff', 'Cutter', 'Guard Post Up', 'Post Up High',
+        'Post Up Low', 'P&R Roll Man', 'P&R Wing', 'P&R Point', 'P&R Ball Handler',
+        'Isolation', 'Isolation Point', 'Isolation Wing', 'Playmaker', 'Finisher',
+        'Slasher', 'Catch & Shoot', 'Interior Scorer', 'Rim Protector',
+        'Perimeter Defender', 'Post Defense', 'Pick & Roll Defense', 'Help Defense',
+        'Rebounder', 'Rebound Offense', 'Rebound Defense', 'Two-Way Player',
+        '3&D Player', 'Stretch Big', 'Driving Dunk', 'Standing Dunk', 'Lob Threat',
+        'Put Back',
+    ];
+
     public function update(Request $request, int $id): JsonResponse
     {
         $player = Player::query()->findOrFail($id);
@@ -25,6 +36,8 @@ class PlayerController extends Controller
             'height_inches' => ['sometimes', 'nullable', 'integer', 'min:48', 'max:96'],
             'weight_lbs' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:500'],
             'position' => ['sometimes', 'nullable', 'string', 'max:20'],
+            'player_types' => ['sometimes', 'array', 'max:6'],
+            'player_types.*' => ['required', 'string', 'distinct', 'in:'.implode(',', self::PLAYER_TYPES)],
             'jersey_number' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:99'],
             'season_id' => ['required_with:jersey_number', 'nullable', 'integer', 'exists:seasons,id'],
         ]);
@@ -85,6 +98,7 @@ class PlayerController extends Controller
                 'weight' => $player->weight_lbs,
                 'weight_lbs' => $player->weight_lbs,
                 'position' => $player->position,
+                'player_types' => $player->player_types ?? [],
                 'jersey_number' => $updateJersey ? $jerseyNumber : null,
             ];
         });
@@ -115,6 +129,11 @@ class PlayerController extends Controller
                 'season_id' => $seasonId,
             ]);
             $rating->fill($attributes);
+            $attributeColumns = array_diff(array_values(PlayerRating::RATING_FIELD_MAP), ['overall']);
+            $rating->overall = (int) round(array_sum(array_map(
+                fn (string $column) => (int) ($rating->{$column} ?? 0),
+                $attributeColumns
+            )) / count($attributeColumns));
             $rating->save();
 
             return $rating;

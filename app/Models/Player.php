@@ -43,9 +43,17 @@ class Player extends Model
         'jersey_number',
         'nationality',
         'status',
+        'player_types',
     ];
 
     protected $appends = ['name', 'height', 'weight'];
+
+    protected function casts(): array
+    {
+        return [
+            'player_types' => 'array',
+        ];
+    }
 
     public function getNameAttribute(): string
     {

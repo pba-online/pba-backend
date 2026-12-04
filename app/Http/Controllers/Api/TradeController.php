@@ -9,11 +9,14 @@ use App\Models\Season;
 use App\Models\TeamRoster;
 use App\Models\Trade;
 use App\Models\TradeDraftPick;
+use App\Models\TradeNotification;
 use App\Models\TradePlayer;
 use App\Models\TradeTeam;
 use App\Models\Transaction;
+use App\Models\Team;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -179,11 +182,7 @@ class TradeController extends Controller
             $itemCounts[$fromTeamId]++;
             $contract = $contracts->get($fromTeamId.':'.$move['player_id']);
             $salary = $this->contractSalary($contract, $seasonId);
-            if ($salary === null) {
-                throw ValidationException::withMessages([
-                    'salary_matching' => 'A player salary is missing, so this trade cannot be validated.',
-                ]);
-            }
+            $salary ??= 0;
             $outgoingSalary[$fromTeamId] += $salary;
             $incomingSalary[$move['to_team_id']] += $salary;
             $incomingPlayers[$move['to_team_id']]++;
@@ -210,36 +209,7 @@ class TradeController extends Controller
             ? $salaryRules['tolerance_hundreds']
             : $salaryRules['tolerance_millions'];
 
-        if ($salaryDifference > $allowedDifference) {
-            throw ValidationException::withMessages([
-                'salary_matching' => sprintf(
-                    'Salaries not matched: difference is ₱%s. Maximum allowed is ₱%s.',
-                    number_format($salaryDifference),
-                    number_format($allowedDifference)
-                ),
-            ]);
-        }
-
-        $rosterMinimum = (int) config('trades.roster_min');
-        $rosterMaximum = (int) config('trades.roster_max');
-        $hardCap = (int) config('trades.hard_cap');
-        foreach ($teamIds as $teamId) {
-            $payrollAfter = $currentPayroll[$teamId] - $outgoingSalary[$teamId] + $incomingSalary[$teamId];
-            if ($payrollAfter > $hardCap) {
-                throw ValidationException::withMessages([
-                    'hard_cap' => 'Exceeds hard cap for team '.$teamId.'.',
-                ]);
-            }
-
-            $rosterAfter = $rosters->get($teamId, collect())->count()
-                - $playerCounts[$teamId] + $incomingPlayers[$teamId];
-            if ($rosterAfter < $rosterMinimum || $rosterAfter > $rosterMaximum) {
-                throw ValidationException::withMessages([
-                    'roster' => 'Roster after the trade must be between '.$rosterMinimum.' and '.$rosterMaximum.' players for team '.$teamId.'.',
-                ]);
-            }
-        }
-
+        $proposerTeamId = $isTeamAccount ? (int) $user->team_id : null;
         $trade = DB::transaction(function () use (
             $request,
             $teamIds,
@@ -249,7 +219,8 @@ class TradeController extends Controller
             $seasonId,
             $sideATotal,
             $sideBTotal,
-            $salaryDifference
+            $salaryDifference,
+            $proposerTeamId
         ) {
             $trade = Trade::query()->create([
                 'season_id' => $seasonId,
@@ -265,6 +236,8 @@ class TradeController extends Controller
                 TradeTeam::query()->create([
                     'trade_id' => $trade->id,
                     'team_id' => $teamId,
+                    'review_status' => $teamId === $proposerTeamId ? 'accepted' : 'pending',
+                    'reviewed_at' => $teamId === $proposerTeamId ? now() : null,
                 ]);
             }
 
@@ -290,7 +263,7 @@ class TradeController extends Controller
                 ]);
             }
 
-            return $trade->load([
+            $trade->load([
                 'teams.team',
                 'players.player',
                 'players.fromTeam',
@@ -298,7 +271,20 @@ class TradeController extends Controller
                 'draftPicks.draftPick',
                 'draftPicks.fromTeam',
                 'draftPicks.toTeam',
+                'creator',
             ]);
+
+            $proposerName = $proposerTeamId
+                ? (Team::query()->find($proposerTeamId)?->name ?? 'Another team')
+                : 'The league office';
+            $this->notifyTeams(
+                $trade,
+                'proposal',
+                $proposerName.' proposed a trade.',
+                $proposerTeamId
+            );
+
+            return $trade;
         });
 
         return response()->json([
@@ -310,7 +296,7 @@ class TradeController extends Controller
     public function pending(): JsonResponse
     {
         $trades = Trade::query()
-            ->where('status', 'pending')
+            ->where('status', 'pending_admin_approval')
             ->whereHas('teams')
             ->whereDoesntHave('teams', fn ($query) => $query->where('review_status', '!=', 'accepted'))
             ->with([
@@ -325,7 +311,10 @@ class TradeController extends Controller
             ])
             ->orderBy('created_at')
             ->get()
-            ->map(fn (Trade $trade) => $this->formatTrade($trade));
+            ->map(fn (Trade $trade) => [
+                ...$this->formatTrade($trade),
+                'approval_warnings' => $this->approvalWarnings($trade),
+            ]);
 
         return response()->json($trades);
     }
@@ -338,7 +327,6 @@ class TradeController extends Controller
         }
 
         $trades = Trade::query()
-            ->where('status', 'pending')
             ->whereHas('teams', fn ($query) => $query->where('team_id', $teamId))
             ->with([
                 'teams.team',
@@ -355,6 +343,56 @@ class TradeController extends Controller
             ->map(fn (Trade $trade) => $this->formatTrade($trade));
 
         return response()->json($trades);
+    }
+
+    public function notifications(Request $request): JsonResponse
+    {
+        $teamId = (int) $request->user()->team_id;
+        abort_unless($teamId, 403, 'This account is not associated with a team.');
+
+        $notifications = TradeNotification::query()
+            ->where('team_id', $teamId)
+            ->with('trade')
+            ->latest()
+            ->limit(30)
+            ->get()
+            ->map(fn (TradeNotification $notification) => [
+                'id' => $notification->id,
+                'trade_id' => $notification->trade_id,
+                'type' => $notification->type,
+                'title' => $notification->title,
+                'message' => $notification->message,
+                'is_read' => $notification->is_read,
+                'read_at' => $notification->read_at,
+                'created_at' => $notification->created_at,
+                'status' => $notification->trade?->status,
+            ]);
+
+        return response()->json([
+            'unread_count' => TradeNotification::query()
+                ->where('team_id', $teamId)
+                ->where('is_read', false)
+                ->count(),
+            'notifications' => $notifications,
+        ]);
+    }
+
+    public function markNotificationRead(Request $request, int $id): JsonResponse
+    {
+        $teamId = (int) $request->user()->team_id;
+        abort_unless($teamId, 403, 'This account is not associated with a team.');
+
+        $notification = TradeNotification::query()
+            ->where('team_id', $teamId)
+            ->findOrFail($id);
+        if (! $notification->is_read) {
+            $notification->update([
+                'is_read' => true,
+                'read_at' => now(),
+            ]);
+        }
+
+        return response()->json(['message' => 'Notification marked as read.']);
     }
 
     public function reviewByTeam(Request $request, int $id): JsonResponse
@@ -391,8 +429,25 @@ class TradeController extends Controller
                 'reviewed_at' => now(),
             ]);
 
+            $teamName = Team::query()->find($teamId)?->name ?? 'A team';
+            $this->notifyTeams(
+                $trade,
+                'team_review',
+                $teamName.' '.($validated['decision'] === 'accepted' ? 'accepted' : 'declined').' the trade proposal.'
+            );
+
             if ($validated['decision'] === 'rejected') {
-                $trade->update(['status' => 'rejected']);
+                $trade->update(['status' => 'declined']);
+            } elseif (! TradeTeam::query()
+                ->where('trade_id', $trade->id)
+                ->where('review_status', '!=', 'accepted')
+                ->exists()) {
+                $trade->update(['status' => 'pending_admin_approval']);
+                $this->notifyTeams(
+                    $trade,
+                    'pending_admin_approval',
+                    'All teams accepted the trade. It is pending admin approval.'
+                );
             }
 
             return $trade->fresh()->load([
@@ -417,9 +472,12 @@ class TradeController extends Controller
 
     public function approve(Request $request, int $id): JsonResponse
     {
-        $trade = DB::transaction(function () use ($request, $id) {
+        $validated = $request->validate([
+            'override' => ['sometimes', 'boolean'],
+        ]);
+        $trade = DB::transaction(function () use ($request, $id, $validated) {
             $trade = Trade::query()->lockForUpdate()->findOrFail($id);
-            if ($trade->status !== 'pending') {
+            if ($trade->status !== 'pending_admin_approval') {
                 abort(409, 'This trade has already been reviewed.');
             }
             $teamCount = TradeTeam::query()->where('trade_id', $trade->id)->count();
@@ -429,6 +487,24 @@ class TradeController extends Controller
                     ->where('review_status', '!=', 'accepted')
                     ->exists()) {
                 abort(409, 'Every team in the proposal must accept before admin approval.');
+            }
+
+            $trade->load([
+                'teams.team',
+                'players.player',
+                'players.fromTeam',
+                'players.toTeam',
+                'draftPicks.draftPick',
+                'draftPicks.fromTeam',
+                'draftPicks.toTeam',
+                'creator',
+            ]);
+            $warnings = $this->approvalWarnings($trade);
+            if ($warnings !== [] && ! ($validated['override'] ?? false)) {
+                throw new HttpResponseException(response()->json([
+                    'message' => 'This trade breaks one or more roster or salary rules. Confirm an override to continue.',
+                    'warnings' => $warnings,
+                ], 422));
             }
 
             $movesByTeams = [];
@@ -488,7 +564,7 @@ class TradeController extends Controller
 
             $trade->update(['status' => 'approved']);
 
-            return $trade->fresh()->load([
+            $trade = $trade->fresh()->load([
                 'teams.team',
                 'players.player',
                 'players.fromTeam',
@@ -498,6 +574,9 @@ class TradeController extends Controller
                 'draftPicks.toTeam',
                 'creator',
             ]);
+            $this->notifyTeams($trade, 'approved', 'The admin approved the trade. Player and asset transfers are complete.');
+
+            return $trade;
         });
 
         return response()->json([
@@ -506,16 +585,28 @@ class TradeController extends Controller
         ]);
     }
 
-    public function decline(int $id): JsonResponse
+    public function decline(Request $request, int $id): JsonResponse
     {
-        $trade = DB::transaction(function () use ($id) {
+        $data = $request->validate([
+            'reason' => ['nullable', 'string', 'max:1000'],
+        ]);
+        $trade = DB::transaction(function () use ($id, $data) {
             $trade = Trade::query()->lockForUpdate()->findOrFail($id);
-            if ($trade->status !== 'pending') {
+            if ($trade->status !== 'pending_admin_approval') {
                 abort(409, 'This trade has already been reviewed.');
             }
-            $trade->update(['status' => 'declined']);
+            $trade->update([
+                'status' => 'rejected_by_admin',
+                'admin_reason' => $data['reason'] ?? null,
+            ]);
+            $trade = $trade->fresh()->load(['teams.team', 'creator']);
+            $message = 'The admin rejected the trade.';
+            if (! empty($data['reason'])) {
+                $message .= ' Reason: '.$data['reason'];
+            }
+            $this->notifyTeams($trade, 'rejected_by_admin', $message);
 
-            return $trade->fresh()->load(['teams.team', 'creator']);
+            return $trade;
         });
 
         return response()->json([
@@ -545,6 +636,121 @@ class TradeController extends Controller
         return $salaryYear?->salary === null ? null : (int) $salaryYear->salary;
     }
 
+    private function notifyTeams(Trade $trade, string $type, string $message, ?int $exceptTeamId = null): void
+    {
+        $title = match ($type) {
+            'proposal' => 'Trade proposal',
+            'team_review' => 'Trade proposal updated',
+            'pending_admin_approval' => 'Trade pending admin approval',
+            'approved' => 'Trade approved',
+            'rejected_by_admin' => 'Trade rejected',
+            default => 'Trade update',
+        };
+
+        TradeTeam::query()
+            ->where('trade_id', $trade->id)
+            ->when($exceptTeamId, fn ($query) => $query->where('team_id', '!=', $exceptTeamId))
+            ->get()
+            ->each(fn (TradeTeam $entry) => TradeNotification::query()->create([
+                'team_id' => $entry->team_id,
+                'trade_id' => $trade->id,
+                'type' => $type,
+                'title' => $title,
+                'message' => $message,
+                'is_read' => false,
+                'created_at' => now(),
+            ]));
+    }
+
+    private function approvalWarnings(Trade $trade): array
+    {
+        $trade->loadMissing(['teams', 'players.player', 'draftPicks']);
+        $teamIds = $trade->teams->pluck('team_id')->map(fn ($id) => (int) $id)->all();
+        $seasonId = $trade->season_id;
+        $rosters = TeamRoster::query()
+            ->where('season_id', $seasonId)
+            ->whereIn('team_id', $teamIds)
+            ->get()
+            ->groupBy('team_id');
+        $contracts = Contract::query()
+            ->with('years')
+            ->where('type', 'player')
+            ->where('is_active', true)
+            ->whereIn('team_id', $teamIds)
+            ->get()
+            ->keyBy(fn (Contract $contract) => $contract->team_id.':'.$contract->player_id);
+        $payroll = array_fill_keys($teamIds, 0);
+        $outgoingSalary = array_fill_keys($teamIds, 0);
+        $incomingSalary = array_fill_keys($teamIds, 0);
+        $outgoingPlayers = array_fill_keys($teamIds, 0);
+        $incomingPlayers = array_fill_keys($teamIds, 0);
+        $warnings = [];
+
+        foreach ($teamIds as $teamId) {
+            foreach ($rosters->get($teamId, collect()) as $roster) {
+                $salary = $this->contractSalary(
+                    $contracts->get($teamId.':'.$roster->player_id),
+                    $seasonId
+                );
+                $payroll[$teamId] += $salary ?? 0;
+            }
+        }
+
+        foreach ($trade->players as $move) {
+            $fromTeamId = (int) $move->from_team_id;
+            $toTeamId = (int) $move->to_team_id;
+            $salary = $this->contractSalary(
+                $contracts->get($fromTeamId.':'.$move->player_id),
+                $seasonId
+            );
+            if ($salary === null) {
+                $warnings[] = 'Salary is missing for '.($move->player?->name ?? 'player '.$move->player_id).'.';
+                $salary = 0;
+            }
+            $outgoingSalary[$fromTeamId] += $salary;
+            $incomingSalary[$toTeamId] += $salary;
+            $outgoingPlayers[$fromTeamId]++;
+            $incomingPlayers[$toTeamId]++;
+        }
+
+        $teamNames = Team::query()->whereIn('id', $teamIds)->pluck('name', 'id');
+        $rosterMin = (int) config('trades.roster_min');
+        $rosterMax = (int) config('trades.roster_max');
+        $salaryCap = (int) config('trades.salary_cap');
+        $hardCap = (int) config('trades.hard_cap');
+        foreach ($teamIds as $teamId) {
+            $teamName = $teamNames[$teamId] ?? 'Team '.$teamId;
+            $currentRosterCount = $rosters->get($teamId, collect())->count();
+            $rosterAfter = $currentRosterCount - $outgoingPlayers[$teamId] + $incomingPlayers[$teamId];
+            $payrollAfter = $payroll[$teamId] - $outgoingSalary[$teamId] + $incomingSalary[$teamId];
+            if ($rosterAfter < $rosterMin || $rosterAfter > $rosterMax) {
+                $warnings[] = $teamName.' would have '.$rosterAfter.' rostered players; allowed range is '.$rosterMin.'–'.$rosterMax.'.';
+            }
+            if ($payrollAfter > $salaryCap) {
+                $warnings[] = $teamName.' would exceed the salary cap.';
+            }
+            if ($payrollAfter > $hardCap) {
+                $warnings[] = $teamName.' would exceed the hard cap.';
+            }
+        }
+
+        if ($teamIds !== []) {
+            $sideATotal = $outgoingSalary[$teamIds[0]] ?? 0;
+            $sideBTotal = array_sum(array_slice($outgoingSalary, 1, null, true));
+            $difference = abs($sideATotal - $sideBTotal);
+            $matchingRules = config('trades.salary_matching');
+            $largerTotal = max($sideATotal, $sideBTotal);
+            $allowedDifference = $largerTotal < $matchingRules['match_threshold']
+                ? $matchingRules['tolerance_hundreds']
+                : $matchingRules['tolerance_millions'];
+            if ($difference > $allowedDifference) {
+                $warnings[] = 'Team salaries do not match within the configured trade tolerance.';
+            }
+        }
+
+        return array_values(array_unique($warnings));
+    }
+
     private function formatTrade(Trade $trade): array
     {
         return [
@@ -553,6 +759,8 @@ class TradeController extends Controller
             'description' => $trade->description,
             'created_at' => $trade->created_at,
             'created_by' => $trade->creator?->name,
+            'created_by_team_id' => $trade->creator?->team_id,
+            'admin_reason' => $trade->admin_reason,
             'side_a_total' => $trade->side_a_total,
             'side_b_total' => $trade->side_b_total,
             'salary_difference' => $trade->salary_difference,

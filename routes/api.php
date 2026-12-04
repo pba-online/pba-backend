@@ -26,6 +26,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
     Route::get('/team/rosters', [RosterController::class, 'teamIndex'])->middleware('role:team');
+    Route::get('/team/notifications', [TradeController::class, 'notifications'])->middleware('role:team');
+    Route::post('/team/notifications/{id}/read', [TradeController::class, 'markNotificationRead'])->middleware('role:team');
     Route::get('/team/coaches/staff', [RosterController::class, 'teamCoaches'])->middleware('role:team');
     Route::get('/team/trades', [TradeController::class, 'teamTrades'])->middleware('role:team');
     Route::post('/team/trades/{id}/review', [TradeController::class, 'reviewByTeam'])->middleware('role:team');
@@ -35,7 +37,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/trades/{id}/decline', [TradeController::class, 'decline'])->middleware('role:admin');
 
     Route::post('/teams', [TeamController::class, 'store'])->middleware('role:admin');
+    Route::put('/awards', [AwardController::class, 'save'])->middleware('role:admin');
     Route::post('/seasons', [SeasonController::class, 'store'])->middleware('role:admin');
+    Route::put('/seasons/{id}', [SeasonController::class, 'update'])->middleware('role:admin');
     Route::put('/seasons/{id}/current', [SeasonController::class, 'setCurrent'])->middleware('role:admin');
     Route::get('/drafts/admin', [DraftController::class, 'adminIndex'])->middleware('role:admin');
     Route::get('/drafts/{id}/details', [DraftController::class, 'show'])->middleware('role:admin');
@@ -45,6 +49,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/drafts/{id}/players', [DraftController::class, 'storePlayer'])->middleware('role:admin');
     Route::put('/drafts/{draftId}/picks/{pickId}', [DraftController::class, 'updatePick'])->middleware('role:admin');
     Route::put('/players/{id}', [PlayerController::class, 'update'])->middleware('role:admin');
+    Route::put('/teams/{id}', [TeamController::class, 'update'])->middleware('role:admin');
+    Route::post('/games/preview', [GameController::class, 'previewSchedule'])->middleware('role:admin');
+    Route::post('/games/confirm', [GameController::class, 'confirmSchedule'])->middleware('role:admin');
+    Route::put('/games/{id}', [GameController::class, 'update'])->middleware('role:admin');
+    Route::delete('/games/{id}', [GameController::class, 'destroy'])->middleware('role:admin');
     Route::put('/coaches/{id}/ratings', [CoachController::class, 'updateRatings'])->middleware('role:admin');
     Route::get('/teams/divisions', [TeamController::class, 'divisions'])->middleware('role:admin');
     Route::put('/players/{id}/ratings', [PlayerController::class, 'updateRatings'])->middleware('role:admin');

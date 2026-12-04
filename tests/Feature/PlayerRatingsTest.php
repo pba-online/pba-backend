@@ -78,13 +78,29 @@ class PlayerRatingsTest extends TestCase
             'season_id' => $secondSeasonId,
             'overall' => 100,
             'inside_scoring' => 82,
+            'mid_range' => 100,
+            'three_point' => 100,
+            'free_throw' => 100,
+            'finishing' => 100,
+            'dunking' => 100,
+            'passing' => 100,
+            'ball_handling' => 100,
+            'perimeter_defense' => 100,
             'interior_defense' => 71,
+            'stealing' => 100,
+            'blocking' => 100,
             'offensive_rebound' => 64,
+            'defensive_rebound' => 100,
+            'speed' => 100,
+            'acceleration' => 100,
+            'strength' => 100,
+            'stamina' => 100,
+            'vertical' => 100,
             'consistency' => 88,
         ]);
         $response = (new PlayerController())->updateRatings($request, $player->id);
 
-        $this->assertSame(100, $response->getData(true)['ratings']['overall']);
+        $this->assertSame(95, $response->getData(true)['ratings']['overall']);
         $this->assertSame(82, $response->getData(true)['ratings']['inside_scoring']);
         $this->assertSame(71, $response->getData(true)['ratings']['interior_defense']);
         $this->assertSame(64, $response->getData(true)['ratings']['offensive_rebound']);
@@ -97,8 +113,23 @@ class PlayerRatingsTest extends TestCase
         $this->assertDatabaseHas('player_ratings', [
             'player_id' => $player->id,
             'season_id' => $secondSeasonId,
-            'overall' => 100,
+            'overall' => 95,
         ]);
+    }
+
+    public function test_overall_is_recalculated_when_attributes_change(): void
+    {
+        $player = Player::query()->create(['first_name' => 'Sam', 'last_name' => 'Example']);
+        $seasonId = DB::table('seasons')->insertGetId(['name' => 'Season']);
+        $request = Request::create('/api/players/'.$player->id.'/ratings', 'PUT', [
+            'season_id' => $seasonId,
+            'overall' => 100,
+            'inside_scoring' => 100,
+        ]);
+
+        $response = (new PlayerController())->updateRatings($request, $player->id);
+
+        $this->assertSame(5, $response->getData(true)['ratings']['overall']);
     }
 
     public function test_rating_update_rejects_values_above_100(): void

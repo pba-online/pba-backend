@@ -23,7 +23,7 @@ The API is available on host port `8000` and maps to Apache's container port `10
 3. Keep `DB_CONNECTION=pgsql`, `DB_PORT=5432`, `DB_DATABASE=postgres`, and `DB_SSLMODE=require`.
 4. Wait for the health check at `/up` to pass.
 
-The Render service uses Apache on port 10000 and includes PDO PostgreSQL support. It does not run migrations automatically.
+The Render service uses Apache on port 10000 and includes PDO PostgreSQL support. It does not run migrations automatically. After deploying backend changes that include migrations, run `php artisan migrate --force` from the Render Shell before using the updated features. Back up the production database before applying schema changes. The conference-date migration adds `start_date` and `end_date` to `public.conference` only when those columns are missing. The trade-notification migration extends the existing `public.notifications` table with team and trade references and makes `user_id` nullable; ensure Laravel's database role can access this table despite any Supabase RLS policies.
 The API CORS configuration allows `https://pbaonline.vercel.app`; keep `FRONTEND_URL` set to that origin in Render as well.
 
 ## Vercel Frontend

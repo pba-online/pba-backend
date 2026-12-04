@@ -3,7 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * @property int $id
@@ -20,8 +20,8 @@ class Venue extends Model
 {
     protected $fillable = ['homecourt', 'city', 'capacity', 'team_id'];
 
-    public function team(): HasOne
+    public function team(): BelongsTo
     {
-        return $this->hasOne(Team::class);
+        return $this->belongsTo(Team::class);
     }
 }

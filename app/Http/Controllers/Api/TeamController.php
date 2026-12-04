@@ -27,14 +27,14 @@ class TeamController extends Controller
     public function conferences(): JsonResponse
     {
         return response()->json(
-            Conference::query()->orderBy('name')->get(['id', 'name'])
+            Conference::query()->orderBy('name')->get(['id', 'name', 'start_date', 'end_date'])
         );
     }
 
     public function index(): JsonResponse
     {
         $teams = Team::query()
-            ->with('division')
+            ->with(['division', 'owner', 'venue'])
             ->orderBy('name')
             ->get()
             ->map(fn (Team $t) => [
@@ -49,6 +49,10 @@ class TeamController extends Controller
                 'secondary_color' => $t->secondary_color,
                 'logo_url' => $t->logo_url,
                 'status' => $t->status,
+                'owner_name' => $t->owner?->owner_name,
+                'company' => $t->owner?->company,
+                'arena' => $t->venue?->homecourt,
+                'capacity' => $t->venue?->capacity,
             ]);
 
         return response()->json($teams);
@@ -70,5 +74,69 @@ class TeamController extends Controller
         $team->load('division');
 
         return response()->json($team, 201);
+    }
+
+    public function update(Request $request, int $id): JsonResponse
+    {
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'abbreviation' => ['nullable', 'string', 'max:10'],
+            'city' => ['nullable', 'string', 'max:255'],
+            'division_id' => ['nullable', 'integer', 'exists:divisions,id'],
+            'owner_name' => ['nullable', 'string', 'max:255', 'required_with:company'],
+            'company' => ['nullable', 'string', 'max:255'],
+            'arena' => ['nullable', 'string', 'max:255'],
+            'capacity' => ['nullable', 'integer', 'min:0', 'max:100000'],
+        ]);
+
+        $team = \Illuminate\Support\Facades\DB::transaction(function () use ($id, $data) {
+            $team = Team::query()->lockForUpdate()->findOrFail($id);
+            $team->update([
+                'name' => $data['name'],
+                'abbreviation' => $data['abbreviation'] ?? null,
+                'city' => $data['city'] ?? null,
+                'division_id' => $data['division_id'] ?? null,
+            ]);
+
+            if (! empty($data['owner_name']) || ! empty($data['company'])) {
+                $team->owner()->updateOrCreate([], [
+                    'owner_name' => $data['owner_name'],
+                    'company' => $data['company'] ?? null,
+                ]);
+            } else {
+                $team->owner()->delete();
+            }
+
+            $venue = $team->venue;
+            if (! empty($data['arena']) || array_key_exists('capacity', $data)) {
+                $venue ??= new \App\Models\Venue();
+                $venue->homecourt = $data['arena'] ?? null;
+                $venue->city = $data['city'] ?? null;
+                $venue->capacity = $data['capacity'] ?? null;
+                $venue->team_id = $team->id;
+                $venue->save();
+                $team->venue()->associate($venue);
+                $team->save();
+            }
+
+            return $team->fresh(['division', 'owner', 'venue']);
+        });
+
+        return response()->json([
+            'message' => 'Team information updated.',
+            'team' => [
+                'id' => $team->id,
+                'name' => $team->name,
+                'abbreviation' => $team->abbreviation,
+                'city' => $team->city,
+                'division_id' => $team->division_id,
+                'division_name' => $team->division?->name,
+                'owner_name' => $team->owner?->owner_name,
+                'company' => $team->owner?->company,
+                'arena' => $team->venue?->homecourt,
+                'capacity' => $team->venue?->capacity,
+                'venue_id' => $team->venue_id,
+            ],
+        ]);
     }
 }

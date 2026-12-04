@@ -98,6 +98,7 @@ class RosterController extends Controller
                 'weight' => $player->weight_lbs,
                 'weight_lbs' => $player->weight_lbs,
                 'position' => $player->position,
+                'player_types' => $player->player_types ?? [],
                 'jersey_number' => $roster->jersey_number,
                 'overall' => $rating?->overall ?? 0,
                 'ratings' => $rating?->toRatingsArray() ?? [],
