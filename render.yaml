@@ -16,7 +16,7 @@ services:
       - key: APP_URL
         sync: false
       - key: FRONTEND_URL
-        value: https://pba-online.vercel.app
+        value: https://pbaonline.vercel.app
       - key: CORS_ALLOWED_ORIGIN_PATTERNS
         value: ""
       - key: DB_CONNECTION

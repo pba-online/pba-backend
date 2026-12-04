@@ -18,13 +18,13 @@ The API is available on host port `8000` and maps to Apache's container port `10
 2. Set the Render environment variables:
    - `APP_KEY`: generate locally with `php artisan key:generate --show`; paste the result into Render, never into source control.
    - `APP_URL`: the deployed Render URL, such as `https://pba-api.onrender.com`.
-   - `FRONTEND_URL`: `https://pba-online.vercel.app` (already set by the Render blueprint).
+   - `FRONTEND_URL`: `https://pbaonline.vercel.app` (already set by the Render blueprint).
    - `DB_HOST`, `DB_USERNAME`, and `DB_PASSWORD`: values from Supabase Connect. Keep these private.
 3. Keep `DB_CONNECTION=pgsql`, `DB_PORT=5432`, `DB_DATABASE=postgres`, and `DB_SSLMODE=require`.
 4. Wait for the health check at `/up` to pass.
 
 The Render service uses Apache on port 10000 and includes PDO PostgreSQL support. It does not run migrations automatically.
-The API CORS configuration allows `https://pba-online.vercel.app`; keep `FRONTEND_URL` set to that origin in Render as well.
+The API CORS configuration allows `https://pbaonline.vercel.app`; keep `FRONTEND_URL` set to that origin in Render as well.
 
 ## Vercel Frontend
 
