@@ -23,16 +23,21 @@ class ContractController extends Controller
         $query = DB::table('contracts as c')
             ->leftJoin('teams as t', 't.id', '=', 'c.team_id');
 
-        if (Schema::hasTable('players') && Schema::hasColumn('contracts', 'player_id')) {
+        $hasPlayerJoin = Schema::hasTable('players') && Schema::hasColumn('contracts', 'player_id');
+        $hasCoachJoin = Schema::hasTable('coaches') && Schema::hasColumn('contracts', 'coach_id');
+        $hasStartSeasonJoin = Schema::hasTable('seasons') && Schema::hasColumn('contracts', 'start_season_id');
+        $hasEndSeasonJoin = Schema::hasTable('seasons') && Schema::hasColumn('contracts', 'end_season_id');
+
+        if ($hasPlayerJoin) {
             $query->leftJoin('players as p', 'p.id', '=', 'c.player_id');
         }
-        if (Schema::hasTable('coaches') && Schema::hasColumn('contracts', 'coach_id')) {
+        if ($hasCoachJoin) {
             $query->leftJoin('coaches as coach', 'coach.id', '=', 'c.coach_id');
         }
-        if (Schema::hasTable('seasons') && Schema::hasColumn('contracts', 'start_season_id')) {
+        if ($hasStartSeasonJoin) {
             $query->leftJoin('seasons as start_season', 'start_season.id', '=', 'c.start_season_id');
         }
-        if (Schema::hasTable('seasons') && Schema::hasColumn('contracts', 'end_season_id')) {
+        if ($hasEndSeasonJoin) {
             $query->leftJoin('seasons as end_season', 'end_season.id', '=', 'c.end_season_id');
         }
 
@@ -69,9 +74,10 @@ class ContractController extends Controller
             [$table, $field] = explode('.', $column, 2);
             $table = explode(' ', $table)[0];
             $source = explode(' as ', $field)[0];
-            if (($table === 'p' && Schema::hasTable('players') && Schema::hasColumn('players', $source))
-                || ($table === 'coach' && Schema::hasTable('coaches') && Schema::hasColumn('coaches', $source))
-                || (in_array($table, ['start_season', 'end_season'], true) && Schema::hasTable('seasons') && Schema::hasColumn('seasons', $source))) {
+            if (($table === 'p' && $hasPlayerJoin && Schema::hasColumn('players', $source))
+                || ($table === 'coach' && $hasCoachJoin && Schema::hasColumn('coaches', $source))
+                || ($table === 'start_season' && $hasStartSeasonJoin && Schema::hasColumn('seasons', $source))
+                || ($table === 'end_season' && $hasEndSeasonJoin && Schema::hasColumn('seasons', $source))) {
                 $columns[] = $column;
             }
         }

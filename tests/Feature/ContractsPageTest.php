@@ -104,6 +104,27 @@ class ContractsPageTest extends TestCase
         $this->assertEquals(1800000, $contract['total_salary']);
     }
 
+    public function test_contract_listing_does_not_select_unjoined_person_tables(): void
+    {
+        Schema::table('contracts', function (Blueprint $table) {
+            $table->dropColumn('coach_id');
+        });
+
+        $teamId = DB::table('teams')->insertGetId(['name' => 'Harbor Hawks']);
+        $playerId = DB::table('players')->insertGetId(['first_name' => 'Jamie', 'last_name' => 'Reed']);
+        DB::table('contracts')->insert([
+            'team_id' => $teamId,
+            'player_id' => $playerId,
+            'total_salary' => 1000000,
+            'contract_type' => 'standard',
+            'status' => 'active',
+        ]);
+
+        $response = (new ContractController)->index(Request::create('/api/contracts', 'GET', ['type' => 'player']));
+
+        $this->assertSame('Jamie Reed', $response->getData(true)[0]['name']);
+    }
+
     public function test_coach_contracts_are_listed_and_admin_can_edit_salaries(): void
     {
         $teamId = DB::table('teams')->insertGetId(['name' => 'Harbor Hawks']);
@@ -182,6 +203,40 @@ class ContractsPageTest extends TestCase
         }
 
         $this->assertEquals(1000000, DB::table('contracts')->value('total_salary'));
+    }
+
+    public function test_team_users_can_edit_their_own_player_contract(): void
+    {
+        $teamId = DB::table('teams')->insertGetId(['name' => 'Harbor Hawks']);
+        $playerId = DB::table('players')->insertGetId(['first_name' => 'Jamie', 'last_name' => 'Reed']);
+        $contractId = DB::table('contracts')->insertGetId([
+            'team_id' => $teamId,
+            'player_id' => $playerId,
+            'total_salary' => 1000000,
+            'contract_type' => 'standard',
+            'status' => 'active',
+        ]);
+        DB::table('contract_years')->insert([
+            'contract_id' => $contractId,
+            'salary' => 1000000,
+            'year_1' => 1000000,
+            'player_option' => false,
+            'team_option' => false,
+        ]);
+
+        $request = Request::create('/api/contracts/'.$contractId, 'PUT', [
+            'years' => [['year_number' => 1, 'salary' => 1200000]],
+        ]);
+        $teamUser = new User;
+        $teamUser->setAttribute('role', 'team');
+        $teamUser->setAttribute('team_id', $teamId);
+        $request->setUserResolver(fn () => $teamUser);
+
+        $response = (new ContractController)->update($request, $contractId);
+
+        $this->assertEquals(1200000, $response->getData(true)['contract']['total_salary']);
+        $this->assertEquals(1200000, DB::table('contract_years')->value('year_1'));
+        $this->assertEquals(1200000, DB::table('contracts')->value('total_salary'));
     }
 
     public function test_contracts_support_season_salary_rows(): void
