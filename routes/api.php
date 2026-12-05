@@ -80,6 +80,7 @@ Route::get('/venues', [VenueController::class, 'venues']);
 Route::get('/owners', [VenueController::class, 'owners']);
 Route::get('/homecourt', [VenueController::class, 'homecourt']);
 Route::get('/contracts', [ContractController::class, 'index']);
+Route::put('/contracts/{id}', [ContractController::class, 'update'])->middleware('auth:sanctum', 'role:admin,team');
 Route::get('/transactions', [TransactionController::class, 'index']);
 Route::get('/standings', [StandingController::class, 'index']);
 Route::get('/playoffs', [PlayoffController::class, 'index']);
