@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 
 /**
  * @property int $id
@@ -13,12 +15,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int|null $coach_id
  * @property int|null $start_season_id
  * @property int|null $end_season_id
+ * @property Carbon|null $signed_date
  * @property int|null $total_salary
  * @property string $contract_type
  * @property string $status
- * @property \Illuminate\Support\Carbon|null $created_at
- * @property \Illuminate\Support\Carbon|null $updated_at
- * @property-read \Illuminate\Database\Eloquent\Collection<int, ContractYear> $years
+ * @property Carbon|null $created_at
+ * @property Carbon|null $updated_at
+ * @property-read Collection<int, ContractYear> $years
  * @property-read Team|null $team
  * @property-read Player|null $player
  * @property-read Coach|null $coach
@@ -32,6 +35,7 @@ class Contract extends Model
         'type',
         'start_season_id',
         'end_season_id',
+        'signed_date',
         'total_salary',
         'is_active',
     ];
@@ -40,6 +44,7 @@ class Contract extends Model
     {
         return [
             'is_active' => 'boolean',
+            'signed_date' => 'date:Y-m-d',
             'total_salary' => 'integer',
         ];
     }

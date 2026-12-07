@@ -8,6 +8,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
@@ -41,6 +42,7 @@ class ContractsPageTest extends TestCase
             $table->foreignId('coach_id')->nullable();
             $table->foreignId('start_season_id')->nullable();
             $table->foreignId('end_season_id')->nullable();
+            $table->date('signed_date')->nullable();
             $table->decimal('total_salary', 12, 2)->default(0);
             $table->string('contract_type');
             $table->string('status');
@@ -123,6 +125,26 @@ class ContractsPageTest extends TestCase
         $response = (new ContractController)->index(Request::create('/api/contracts', 'GET', ['type' => 'player']));
 
         $this->assertSame('Jamie Reed', $response->getData(true)[0]['name']);
+    }
+
+    public function test_signing_date_migration_adds_date_and_allows_unscheduled_salary_years(): void
+    {
+        Schema::table('contracts', function (Blueprint $table) {
+            $table->dropColumn('signed_date');
+        });
+        Schema::table('contract_years', function (Blueprint $table) {
+            $table->unsignedBigInteger('season_id')->default(1);
+        });
+
+        $migration = require database_path('migrations/2026_12_06_000001_add_signing_dates_and_extendable_contract_years.php');
+        $migration->up();
+
+        $this->assertTrue(Schema::hasColumn('contracts', 'signed_date'));
+        DB::table('contract_years')->insert([
+            'contract_id' => 1,
+            'season_id' => null,
+        ]);
+        $this->assertNull(DB::table('contract_years')->value('season_id'));
     }
 
     public function test_coach_contracts_are_listed_and_admin_can_edit_salaries(): void
@@ -237,6 +259,89 @@ class ContractsPageTest extends TestCase
         $this->assertEquals(1200000, $response->getData(true)['contract']['total_salary']);
         $this->assertEquals(1200000, DB::table('contract_years')->value('year_1'));
         $this->assertEquals(1200000, DB::table('contracts')->value('total_salary'));
+    }
+
+    public function test_contract_term_can_expand_to_five_years_and_reduce(): void
+    {
+        Schema::table('contract_years', function (Blueprint $table) {
+            $table->unsignedBigInteger('season_id')->nullable();
+            $table->unsignedTinyInteger('year_number')->nullable();
+        });
+
+        $teamId = DB::table('teams')->insertGetId(['name' => 'Harbor Hawks']);
+        $playerId = DB::table('players')->insertGetId(['first_name' => 'Jamie', 'last_name' => 'Reed']);
+        $firstSeasonId = DB::table('seasons')->insertGetId(['season_year' => '2025-2026']);
+        DB::table('seasons')->insert(['season_year' => '2026-2027']);
+        $contractId = DB::table('contracts')->insertGetId([
+            'team_id' => $teamId,
+            'player_id' => $playerId,
+            'start_season_id' => $firstSeasonId,
+            'total_salary' => 100000,
+            'contract_type' => 'standard',
+            'status' => 'active',
+        ]);
+        DB::table('contract_years')->insert([
+            'contract_id' => $contractId,
+            'season_id' => $firstSeasonId,
+            'year_number' => 1,
+            'salary' => 100000,
+        ]);
+
+        $request = Request::create('/api/contracts/'.$contractId, 'PUT', [
+            'signed_date' => '2026-01-15',
+            'years' => [
+                ['year_number' => 1, 'salary' => 100000],
+                ['year_number' => 2, 'salary' => 110000],
+                ['year_number' => 3, 'salary' => 120000],
+                ['year_number' => 4, 'salary' => 130000],
+                ['year_number' => 5, 'salary' => 140000],
+            ],
+        ]);
+        $admin = new User;
+        $admin->setAttribute('role', 'admin');
+        $request->setUserResolver(fn () => $admin);
+
+        $expanded = (new ContractController)->update($request, $contractId);
+
+        $this->assertSame('2026-01-15', $expanded->getData(true)['contract']['signed_date']);
+        $this->assertEquals(600000, $expanded->getData(true)['contract']['total_salary']);
+        $this->assertSame(5, DB::table('contract_years')->where('contract_id', $contractId)->count());
+        $this->assertNull(DB::table('contract_years')->where('year_number', 5)->value('season_id'));
+        $this->assertNull(DB::table('contracts')->value('end_season_id'));
+        $listed = (new ContractController)->index(Request::create('/api/contracts', 'GET', ['type' => 'player']));
+        $this->assertSame('2026-01-15', $listed->getData(true)[0]['signed_date']);
+        $this->assertSame(5, $listed->getData(true)[0]['years_count']);
+
+        $shortenedRequest = Request::create('/api/contracts/'.$contractId, 'PUT', [
+            'signed_date' => '2026-01-15',
+            'years' => [
+                ['year_number' => 1, 'salary' => 90000],
+                ['year_number' => 2, 'salary' => 95000],
+            ],
+        ]);
+        $shortenedRequest->setUserResolver(fn () => $admin);
+
+        $shortened = (new ContractController)->update($shortenedRequest, $contractId);
+
+        $this->assertEquals(185000, $shortened->getData(true)['contract']['total_salary']);
+        $this->assertSame(2, DB::table('contract_years')->where('contract_id', $contractId)->count());
+        $this->assertSame('2026-01-15', DB::table('contracts')->value('signed_date'));
+        $this->assertSame(2, DB::table('contracts')->value('end_season_id'));
+    }
+
+    public function test_contract_update_rejects_more_than_five_salary_years(): void
+    {
+        $request = Request::create('/api/contracts/1', 'PUT', [
+            'years' => collect(range(1, 6))
+                ->map(fn ($yearNumber) => ['year_number' => $yearNumber, 'salary' => 100000])
+                ->all(),
+        ]);
+        $admin = new User;
+        $admin->setAttribute('role', 'admin');
+        $request->setUserResolver(fn () => $admin);
+
+        $this->expectException(ValidationException::class);
+        (new ContractController)->update($request, 1);
     }
 
     public function test_contracts_support_season_salary_rows(): void
