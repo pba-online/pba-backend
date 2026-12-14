@@ -18,6 +18,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class TradeController extends Controller
@@ -158,12 +159,20 @@ class TradeController extends Controller
             ->whereIn('team_id', $teamIds)
             ->get()
             ->groupBy('team_id');
-        $contracts = Contract::query()
+        $contractQuery = Contract::query()
             ->with('years')
-            ->where('type', 'player')
-            ->where('is_active', true)
-            ->whereIn('team_id', $teamIds)
-            ->get()
+            ->whereIn('team_id', $teamIds);
+        if (Schema::hasColumn('contracts', 'type')) {
+            $contractQuery->where('type', 'player');
+        } elseif (Schema::hasColumn('contracts', 'player_id')) {
+            $contractQuery->whereNotNull('player_id');
+        }
+        if (Schema::hasColumn('contracts', 'status')) {
+            $contractQuery->where('status', 'active');
+        } elseif (Schema::hasColumn('contracts', 'is_active')) {
+            $contractQuery->where('is_active', true);
+        }
+        $contracts = $contractQuery->get()
             ->keyBy(fn (Contract $contract) => $contract->team_id.':'.$contract->player_id);
 
         foreach ($teamIds as $teamId) {
@@ -672,12 +681,20 @@ class TradeController extends Controller
             ->whereIn('team_id', $teamIds)
             ->get()
             ->groupBy('team_id');
-        $contracts = Contract::query()
+        $contractQuery = Contract::query()
             ->with('years')
-            ->where('type', 'player')
-            ->where('is_active', true)
-            ->whereIn('team_id', $teamIds)
-            ->get()
+            ->whereIn('team_id', $teamIds);
+        if (Schema::hasColumn('contracts', 'type')) {
+            $contractQuery->where('type', 'player');
+        } elseif (Schema::hasColumn('contracts', 'player_id')) {
+            $contractQuery->whereNotNull('player_id');
+        }
+        if (Schema::hasColumn('contracts', 'status')) {
+            $contractQuery->where('status', 'active');
+        } elseif (Schema::hasColumn('contracts', 'is_active')) {
+            $contractQuery->where('is_active', true);
+        }
+        $contracts = $contractQuery->get()
             ->keyBy(fn (Contract $contract) => $contract->team_id.':'.$contract->player_id);
         $payroll = array_fill_keys($teamIds, 0);
         $outgoingSalary = array_fill_keys($teamIds, 0);

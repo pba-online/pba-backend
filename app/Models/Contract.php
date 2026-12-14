@@ -12,7 +12,6 @@ use Illuminate\Support\Carbon;
  * @property int $id
  * @property int|null $team_id
  * @property int|null $player_id
- * @property int|null $coach_id
  * @property int|null $start_season_id
  * @property int|null $end_season_id
  * @property Carbon|null $signed_date
@@ -24,26 +23,23 @@ use Illuminate\Support\Carbon;
  * @property-read Collection<int, ContractYear> $years
  * @property-read Team|null $team
  * @property-read Player|null $player
- * @property-read Coach|null $coach
  */
 class Contract extends Model
 {
     protected $fillable = [
         'team_id',
         'player_id',
-        'coach_id',
-        'type',
+        'contract_type',
         'start_season_id',
         'end_season_id',
         'signed_date',
         'total_salary',
-        'is_active',
+        'status',
     ];
 
     protected function casts(): array
     {
         return [
-            'is_active' => 'boolean',
             'signed_date' => 'date:Y-m-d',
             'total_salary' => 'integer',
         ];
@@ -57,11 +53,6 @@ class Contract extends Model
     public function player(): BelongsTo
     {
         return $this->belongsTo(Player::class);
-    }
-
-    public function coach(): BelongsTo
-    {
-        return $this->belongsTo(Coach::class);
     }
 
     public function years(): HasMany

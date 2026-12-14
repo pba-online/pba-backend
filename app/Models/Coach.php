@@ -51,9 +51,4 @@ class Coach extends Model
     {
         return $this->hasMany(TeamCoach::class);
     }
-
-    public function contracts(): HasMany
-    {
-        return $this->hasMany(Contract::class);
-    }
 }

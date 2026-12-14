@@ -42,12 +42,21 @@ class ContractController extends Controller
             $query->leftJoin('seasons as end_season', 'end_season.id', '=', 'c.end_season_id');
         }
 
+        if (Schema::hasColumn('contracts', 'type')) {
+            $query->where('c.type', $type);
+        } elseif (Schema::hasColumn('contracts', $type.'_id')) {
+            $query->whereNotNull('c.'.$type.'_id');
+        } else {
+            $query->whereRaw('1 = 0');
+        }
+        $otherPersonId = $type === 'player' ? 'coach_id' : 'player_id';
+        if (Schema::hasColumn('contracts', $otherPersonId)) {
+            $query->whereNull('c.'.$otherPersonId);
+        }
+
         $query
-            ->when(Schema::hasColumn('contracts', 'is_active'), fn ($q) => $q->where('c.is_active', true))
-            ->when(! Schema::hasColumn('contracts', 'is_active') && Schema::hasColumn('contracts', 'status'), fn ($q) => $q->where('c.status', 'active'))
-            ->when(Schema::hasColumn('contracts', 'type'), fn ($q) => $q->where('c.type', $type))
-            ->when(Schema::hasColumn('contracts', $type.'_id'), fn ($q) => $q->whereNotNull('c.'.$type.'_id'))
-            ->when(Schema::hasColumn('contracts', $type === 'player' ? 'coach_id' : 'player_id'), fn ($q) => $q->whereNull('c.'.($type === 'player' ? 'coach_id' : 'player_id')))
+            ->when(Schema::hasColumn('contracts', 'status'), fn ($q) => $q->where('c.status', 'active'))
+            ->when(! Schema::hasColumn('contracts', 'status') && Schema::hasColumn('contracts', 'is_active'), fn ($q) => $q->where('c.is_active', true))
             ->when($teamId, fn ($q) => $q->where('c.team_id', $teamId))
             ->orderBy('c.team_id')
             ->orderBy('c.id');
@@ -58,10 +67,10 @@ class ContractController extends Controller
                 $columns[] = 'c.'.$column;
             }
         }
-        if (Schema::hasColumn('contracts', 'type')) {
-            $columns[] = 'c.type as contract_kind';
-        } elseif (Schema::hasColumn('contracts', 'contract_type')) {
+        if (Schema::hasColumn('contracts', 'contract_type')) {
             $columns[] = 'c.contract_type as contract_kind';
+        } elseif (Schema::hasColumn('contracts', 'type')) {
+            $columns[] = 'c.type as contract_kind';
         }
         foreach ([
             'p.first_name as player_first_name',
@@ -212,8 +221,8 @@ class ContractController extends Controller
             }
             $contract = $contractQuery->lockForUpdate()->first();
             abort_unless($contract !== null, 404, 'Contract not found.');
-            if ((Schema::hasColumn('contracts', 'is_active') && ! $contract->is_active)
-                || (Schema::hasColumn('contracts', 'status') && $contract->status !== 'active')) {
+            if ((Schema::hasColumn('contracts', 'status') && $contract->status !== 'active')
+                || (Schema::hasColumn('contracts', 'is_active') && ! $contract->is_active)) {
                 abort(404, 'Contract not found.');
             }
             abort_unless(Schema::hasColumn('contracts', 'signed_date'), 422, 'Run the contract date migration before editing this contract.');

@@ -7,6 +7,7 @@ use App\Models\Conference;
 use App\Models\Division;
 use App\Models\Season;
 use App\Models\Team;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -34,28 +35,45 @@ class TeamController extends Controller
     public function index(): JsonResponse
     {
         $teams = Team::query()
-            ->with(['division', 'owner', 'venue'])
             ->orderBy('name')
-            ->get()
-            ->map(fn (Team $t) => [
-                'id' => $t->id,
-                'name' => $t->name,
-                'abbreviation' => $t->abbreviation,
-                'city' => $t->city,
-                'division_id' => $t->division_id,
-                'division_name' => $t->division?->name,
-                'venue_id' => $t->venue_id,
-                'primary_color' => $t->primary_color,
-                'secondary_color' => $t->secondary_color,
-                'logo_url' => $t->logo_url,
-                'status' => $t->status,
-                'owner_name' => $t->owner?->owner_name,
-                'company' => $t->owner?->company,
-                'arena' => $t->venue?->homecourt,
-                'capacity' => $t->venue?->capacity,
-            ]);
+            ->get();
+        $relationErrors = [];
 
-        return response()->json($teams);
+        foreach (['division', 'owner', 'venue'] as $relation) {
+            try {
+                $teams->load($relation);
+            } catch (QueryException) {
+                $teams->each(fn (Team $team) => $team->setRelation($relation, null));
+                $relationErrors[$relation] = 'Unable to load team '.$relation.' data.';
+            }
+        }
+
+        $data = $teams->map(fn (Team $t) => [
+            'id' => $t->id,
+            'name' => $t->name,
+            'abbreviation' => $t->abbreviation,
+            'city' => $t->city,
+            'division_id' => $t->division_id,
+            'division_name' => $t->division?->name,
+            'venue_id' => $t->venue_id,
+            'primary_color' => $t->primary_color,
+            'secondary_color' => $t->secondary_color,
+            'logo_url' => $t->logo_url,
+            'status' => $t->status,
+            'owner_name' => $t->owner?->owner_name,
+            'company' => $t->owner?->company,
+            'arena' => $t->venue?->homecourt,
+            'capacity' => $t->venue?->capacity,
+        ]);
+
+        if ($relationErrors !== []) {
+            return response()->json([
+                'data' => $data,
+                'errors' => $relationErrors,
+            ]);
+        }
+
+        return response()->json($data);
     }
 
     public function store(Request $request): JsonResponse

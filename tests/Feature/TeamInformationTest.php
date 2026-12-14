@@ -92,4 +92,29 @@ class TeamInformationTest extends TestCase
             'team_id' => $teamId,
         ]);
     }
+
+    public function test_team_index_returns_other_relations_when_owner_loading_fails(): void
+    {
+        $divisionId = DB::table('divisions')->insertGetId(['name' => 'North']);
+        $venueId = DB::table('venues')->insertGetId([
+            'homecourt' => 'City Arena',
+            'city' => 'Manila',
+            'capacity' => 18000,
+        ]);
+        DB::table('teams')->insert([
+            'name' => 'Harbor Hawks',
+            'division_id' => $divisionId,
+            'venue_id' => $venueId,
+        ]);
+        Schema::drop('team_owners');
+
+        $response = (new TeamController())->index();
+        $data = $response->getData(true);
+
+        $this->assertSame('North', $data['data'][0]['division_name']);
+        $this->assertSame('City Arena', $data['data'][0]['arena']);
+        $this->assertSame('Unable to load team owner data.', $data['errors']['owner']);
+        $this->assertArrayNotHasKey('division', $data['errors']);
+        $this->assertArrayNotHasKey('venue', $data['errors']);
+    }
 }

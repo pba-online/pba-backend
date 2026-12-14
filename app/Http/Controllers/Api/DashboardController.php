@@ -15,6 +15,7 @@ use App\Models\TeamRoster;
 use App\Models\Transaction;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class DashboardController extends Controller
 {
@@ -58,11 +59,18 @@ class DashboardController extends Controller
             ->when($seasonId, fn ($q) => $q->where('season_id', $seasonId))
             ->count();
 
-        $contractIds = Contract::query()
-            ->where('team_id', $teamId)
-            ->where('type', 'player')
-            ->where('is_active', true)
-            ->pluck('id');
+        $contractQuery = Contract::query()->where('team_id', $teamId);
+        if (Schema::hasColumn('contracts', 'type')) {
+            $contractQuery->where('type', 'player');
+        } elseif (Schema::hasColumn('contracts', 'player_id')) {
+            $contractQuery->whereNotNull('player_id');
+        }
+        if (Schema::hasColumn('contracts', 'status')) {
+            $contractQuery->where('status', 'active');
+        } elseif (Schema::hasColumn('contracts', 'is_active')) {
+            $contractQuery->where('is_active', true);
+        }
+        $contractIds = $contractQuery->pluck('id');
 
         $capUsed = $seasonId
             ? ContractYear::query()->whereIn('contract_id', $contractIds)->where('season_id', $seasonId)->sum('salary')

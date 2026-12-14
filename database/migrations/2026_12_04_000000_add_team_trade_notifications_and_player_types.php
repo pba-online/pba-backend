@@ -13,24 +13,24 @@ return new class extends Migration
             Schema::rename('team_owner', 'team_owners');
         }
 
-        if (Schema::hasColumn('team_owners', 'name') && ! Schema::hasColumn('team_owners', 'owner_name')) {
+        if (Schema::hasTable('team_owners') && Schema::hasColumn('team_owners', 'name') && ! Schema::hasColumn('team_owners', 'owner_name')) {
             Schema::table('team_owners', function (Blueprint $table) {
                 $table->renameColumn('name', 'owner_name');
             });
         }
 
-        if (Schema::hasColumn('venues', 'name') && ! Schema::hasColumn('venues', 'homecourt')) {
+        if (Schema::hasTable('venues') && Schema::hasColumn('venues', 'name') && ! Schema::hasColumn('venues', 'homecourt')) {
             Schema::table('venues', function (Blueprint $table) {
                 $table->renameColumn('name', 'homecourt');
             });
         }
 
-        if (! Schema::hasColumn('venues', 'team_id')) {
+        if (Schema::hasTable('venues') && ! Schema::hasColumn('venues', 'team_id')) {
             Schema::table('venues', function (Blueprint $table) {
                 $table->foreignId('team_id')->nullable()->constrained()->nullOnDelete();
             });
         }
-        if (Schema::hasColumn('teams', 'venue_id')) {
+        if (Schema::hasTable('teams') && Schema::hasTable('venues') && Schema::hasColumn('teams', 'venue_id')) {
             DB::table('teams')
                 ->whereNotNull('venue_id')
                 ->orderBy('id')
@@ -43,13 +43,17 @@ return new class extends Migration
                 });
         }
 
-        Schema::table('players', function (Blueprint $table) {
-            $table->json('player_types')->nullable();
-        });
+        if (Schema::hasTable('players') && ! Schema::hasColumn('players', 'player_types')) {
+            Schema::table('players', function (Blueprint $table) {
+                $table->jsonb('player_types')->nullable();
+            });
+        }
 
-        Schema::table('trades', function (Blueprint $table) {
-            $table->text('admin_reason')->nullable();
-        });
+        if (Schema::hasTable('trades') && ! Schema::hasColumn('trades', 'admin_reason')) {
+            Schema::table('trades', function (Blueprint $table) {
+                $table->text('admin_reason')->nullable();
+            });
+        }
 
         if (! Schema::hasTable('notifications')) {
             Schema::create('notifications', function (Blueprint $table) {
@@ -82,9 +86,6 @@ return new class extends Migration
                     $table->foreignId('trade_id')->nullable()->constrained('trades')->nullOnDelete();
                 });
             }
-            Schema::table('notifications', function (Blueprint $table) {
-                $table->index(['team_id', 'is_read']);
-            });
         }
     }
 

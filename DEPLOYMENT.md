@@ -18,12 +18,20 @@ The API is available on host port `8000` and maps to Apache's container port `10
 2. Set the Render environment variables:
    - `APP_KEY`: generate locally with `php artisan key:generate --show`; paste the result into Render, never into source control.
    - `APP_URL`: the deployed Render URL, such as `https://pba-api.onrender.com`.
-   - `FRONTEND_URL`: `https://pbaonline.vercel.app` (already set by the Render blueprint).
+   - `FRONTEND_URL`: must include `https://pbaonline.vercel.app` (already set by the Render blueprint). For local API testing, also allow `http://localhost:5173`; `FRONTEND_URL` accepts comma-separated exact origins.
    - `DB_HOST`, `DB_USERNAME`, and `DB_PASSWORD`: values from Supabase Connect. Keep these private.
 3. Keep `DB_CONNECTION=pgsql`, `DB_PORT=5432`, `DB_DATABASE=postgres`, and `DB_SSLMODE=require`.
 4. Wait for the health check at `/up` to pass.
 
-The Render service uses Apache on port 10000 and includes PDO PostgreSQL support. It does not run migrations automatically. After deploying backend changes that include migrations, run `php artisan migrate --force` from the Render Shell before using the updated features. Back up the production database before applying schema changes. The conference-date migration adds `start_date` and `end_date` to `public.conference` only when those columns are missing. The trade-notification migration extends the existing `public.notifications` table with team and trade references and makes `user_id` nullable; ensure Laravel's database role can access this table despite any Supabase RLS policies.
+The Render service uses Apache on port 10000 and includes PDO PostgreSQL support. It does not run migrations automatically. Production's Supabase database is already provisioned outside Laravel; do not run `php artisan migrate --force` blindly. First inspect `php artisan migrate:status` and confirm the pending migration list, then take a database backup and review the exact schema changes. Existing create/alter migrations are guarded to skip tables and columns that already exist.
+
+The new provisioned-schema migration is idempotent and can be applied explicitly from the Render Shell after review:
+
+```sh
+php artisan migrate --path=database/migrations/2026_12_09_000000_align_provisioned_schema.php --force
+```
+
+Verify its result with `php artisan migrate:status`. Apply other pending migrations only after reviewing their status and output; do not use a blanket command as a substitute for that review. The conference-date migration adds `start_date` and `end_date` to `public.conference` only when those columns are missing. The trade-notification migration extends the existing `public.notifications` table with team and trade references and makes `user_id` nullable. Laravel connects as `postgres`, which bypasses Supabase RLS.
 The contract editor migration adds `contracts.signed_date` and makes `contract_years.season_id` nullable so a five-year contract can include years beyond the seasons already configured in the league.
 The API CORS configuration allows `https://pbaonline.vercel.app`; keep `FRONTEND_URL` set to that origin in Render as well.
 

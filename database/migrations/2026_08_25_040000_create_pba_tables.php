@@ -8,7 +8,13 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('seasons', function (Blueprint $table) {
+        $createIfMissing = static function (string $name, \Closure $definition): void {
+            if (! Schema::hasTable($name)) {
+                Schema::create($name, $definition);
+            }
+        };
+
+        $createIfMissing('seasons', function (Blueprint $table) {
             $table->id();
             $table->string('name');
             $table->string('year')->nullable();
@@ -18,14 +24,14 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('conferences', function (Blueprint $table) {
+        $createIfMissing('conferences', function (Blueprint $table) {
             $table->id();
             $table->string('name');
             $table->string('abbreviation', 10)->nullable();
             $table->timestamps();
         });
 
-        Schema::create('venues', function (Blueprint $table) {
+        $createIfMissing('venues', function (Blueprint $table) {
             $table->id();
             $table->string('name');
             $table->string('city')->nullable();
@@ -34,7 +40,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('teams', function (Blueprint $table) {
+        $createIfMissing('teams', function (Blueprint $table) {
             $table->id();
             $table->string('name');
             $table->string('abbreviation', 10)->nullable();
@@ -47,14 +53,22 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::table('users', function (Blueprint $table) {
-            $table->string('role')->default('fan')->after('password');
-            $table->foreignId('team_id')->nullable()->after('role')->constrained()->nullOnDelete();
-            $table->string('full_name')->nullable()->after('name');
-            $table->boolean('is_active')->default(true)->after('team_id');
-        });
+        if (Schema::hasTable('users')) {
+            if (! Schema::hasColumn('users', 'role')) {
+                Schema::table('users', fn (Blueprint $table) => $table->string('role')->default('fan'));
+            }
+            if (! Schema::hasColumn('users', 'team_id')) {
+                Schema::table('users', fn (Blueprint $table) => $table->foreignId('team_id')->nullable()->constrained()->nullOnDelete());
+            }
+            if (! Schema::hasColumn('users', 'full_name')) {
+                Schema::table('users', fn (Blueprint $table) => $table->string('full_name')->nullable());
+            }
+            if (! Schema::hasColumn('users', 'is_active')) {
+                Schema::table('users', fn (Blueprint $table) => $table->boolean('is_active')->default(true));
+            }
+        }
 
-        Schema::create('team_owners', function (Blueprint $table) {
+        $createIfMissing('team_owners', function (Blueprint $table) {
             $table->id();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
             $table->string('name');
@@ -62,7 +76,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('players', function (Blueprint $table) {
+        $createIfMissing('players', function (Blueprint $table) {
             $table->id();
             $table->string('first_name');
             $table->string('last_name');
@@ -74,7 +88,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('player_ratings', function (Blueprint $table) {
+        $createIfMissing('player_ratings', function (Blueprint $table) {
             $table->id();
             $table->foreignId('player_id')->constrained()->cascadeOnDelete();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
@@ -101,7 +115,7 @@ return new class extends Migration
             $table->unique(['player_id', 'season_id']);
         });
 
-        Schema::create('team_rosters', function (Blueprint $table) {
+        $createIfMissing('team_rosters', function (Blueprint $table) {
             $table->id();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
             $table->foreignId('player_id')->constrained()->cascadeOnDelete();
@@ -111,7 +125,7 @@ return new class extends Migration
             $table->unique(['team_id', 'player_id', 'season_id']);
         });
 
-        Schema::create('coaches', function (Blueprint $table) {
+        $createIfMissing('coaches', function (Blueprint $table) {
             $table->id();
             $table->string('name');
             $table->string('photo_url')->nullable();
@@ -119,7 +133,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('coach_ratings', function (Blueprint $table) {
+        $createIfMissing('coach_ratings', function (Blueprint $table) {
             $table->id();
             $table->foreignId('coach_id')->constrained()->cascadeOnDelete();
             $table->foreignId('season_id')->nullable()->constrained()->nullOnDelete();
@@ -131,7 +145,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('team_coaches', function (Blueprint $table) {
+        $createIfMissing('team_coaches', function (Blueprint $table) {
             $table->id();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
             $table->foreignId('coach_id')->constrained()->cascadeOnDelete();
@@ -141,20 +155,19 @@ return new class extends Migration
             $table->unique(['team_id', 'coach_id', 'season_id']);
         });
 
-        Schema::create('contracts', function (Blueprint $table) {
+        $createIfMissing('contracts', function (Blueprint $table) {
             $table->id();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
             $table->foreignId('player_id')->nullable()->constrained()->nullOnDelete();
-            $table->foreignId('coach_id')->nullable()->constrained()->nullOnDelete();
-            $table->string('type')->default('player'); // player|coach
+            $table->string('contract_type')->default('player');
             $table->foreignId('start_season_id')->nullable()->constrained('seasons')->nullOnDelete();
             $table->foreignId('end_season_id')->nullable()->constrained('seasons')->nullOnDelete();
             $table->bigInteger('total_salary')->default(0);
-            $table->boolean('is_active')->default(true);
+            $table->string('status')->default('active');
             $table->timestamps();
         });
 
-        Schema::create('contract_years', function (Blueprint $table) {
+        $createIfMissing('contract_years', function (Blueprint $table) {
             $table->id();
             $table->foreignId('contract_id')->constrained()->cascadeOnDelete();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
@@ -164,7 +177,7 @@ return new class extends Migration
             $table->unique(['contract_id', 'season_id']);
         });
 
-        Schema::create('transactions', function (Blueprint $table) {
+        $createIfMissing('transactions', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->nullable()->constrained()->nullOnDelete();
             $table->string('type'); // sign|trade|waive|release
@@ -177,14 +190,14 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('transaction_players', function (Blueprint $table) {
+        $createIfMissing('transaction_players', function (Blueprint $table) {
             $table->id();
             $table->foreignId('transaction_id')->constrained()->cascadeOnDelete();
             $table->foreignId('player_id')->constrained()->cascadeOnDelete();
             $table->timestamps();
         });
 
-        Schema::create('trades', function (Blueprint $table) {
+        $createIfMissing('trades', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->nullable()->constrained()->nullOnDelete();
             $table->text('description')->nullable();
@@ -193,7 +206,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('trade_teams', function (Blueprint $table) {
+        $createIfMissing('trade_teams', function (Blueprint $table) {
             $table->id();
             $table->foreignId('trade_id')->constrained()->cascadeOnDelete();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
@@ -201,7 +214,7 @@ return new class extends Migration
             $table->unique(['trade_id', 'team_id']);
         });
 
-        Schema::create('trade_players', function (Blueprint $table) {
+        $createIfMissing('trade_players', function (Blueprint $table) {
             $table->id();
             $table->foreignId('trade_id')->constrained()->cascadeOnDelete();
             $table->foreignId('player_id')->constrained()->cascadeOnDelete();
@@ -210,7 +223,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('drafts', function (Blueprint $table) {
+        $createIfMissing('drafts', function (Blueprint $table) {
             $table->id();
             $table->string('year');
             $table->foreignId('season_id')->nullable()->constrained()->nullOnDelete();
@@ -218,7 +231,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('draft_picks', function (Blueprint $table) {
+        $createIfMissing('draft_picks', function (Blueprint $table) {
             $table->id();
             $table->foreignId('draft_id')->nullable()->constrained()->nullOnDelete();
             $table->string('year');
@@ -233,7 +246,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('trade_draft_picks', function (Blueprint $table) {
+        $createIfMissing('trade_draft_picks', function (Blueprint $table) {
             $table->id();
             $table->foreignId('trade_id')->constrained()->cascadeOnDelete();
             $table->foreignId('draft_pick_id')->constrained()->cascadeOnDelete();
@@ -242,7 +255,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('games', function (Blueprint $table) {
+        $createIfMissing('games', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
             $table->foreignId('home_team_id')->constrained('teams')->cascadeOnDelete();
@@ -255,7 +268,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('standings', function (Blueprint $table) {
+        $createIfMissing('standings', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
             $table->foreignId('team_id')->constrained()->cascadeOnDelete();
@@ -269,14 +282,14 @@ return new class extends Migration
             $table->unique(['season_id', 'team_id']);
         });
 
-        Schema::create('playoffs', function (Blueprint $table) {
+        $createIfMissing('playoffs', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
             $table->string('name')->nullable();
             $table->timestamps();
         });
 
-        Schema::create('playoff_series', function (Blueprint $table) {
+        $createIfMissing('playoff_series', function (Blueprint $table) {
             $table->id();
             $table->foreignId('playoff_id')->constrained()->cascadeOnDelete();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
@@ -290,7 +303,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('playoff_games', function (Blueprint $table) {
+        $createIfMissing('playoff_games', function (Blueprint $table) {
             $table->id();
             $table->foreignId('playoff_series_id')->constrained()->cascadeOnDelete();
             $table->foreignId('game_id')->nullable()->constrained()->nullOnDelete();
@@ -300,7 +313,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('awards', function (Blueprint $table) {
+        $createIfMissing('awards', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
             $table->string('name');
@@ -310,7 +323,7 @@ return new class extends Migration
             $table->timestamps();
         });
 
-        Schema::create('league_history', function (Blueprint $table) {
+        $createIfMissing('league_history', function (Blueprint $table) {
             $table->id();
             $table->foreignId('season_id')->constrained()->cascadeOnDelete();
             $table->foreignId('conference_id')->nullable()->constrained()->nullOnDelete();

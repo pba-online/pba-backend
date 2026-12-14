@@ -13,6 +13,7 @@ use App\Models\TeamCoach;
 use App\Models\TeamRoster;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class FreeAgentController extends Controller
 {
@@ -34,11 +35,13 @@ class FreeAgentController extends Controller
             ->get()
             ->keyBy('player_id');
 
-        $lastSalaries = Contract::query()
-            ->where('type', 'player')
+        $salaryQuery = Contract::query()
             ->whereIn('player_id', $players->pluck('id'))
-            ->with('years')
-            ->get()
+            ->with('years');
+        if (Schema::hasColumn('contracts', 'type')) {
+            $salaryQuery->where('type', 'player');
+        }
+        $lastSalaries = $salaryQuery->get()
             ->groupBy('player_id')
             ->map(function ($contracts) {
                 $latest = $contracts->sortByDesc('id')->first();

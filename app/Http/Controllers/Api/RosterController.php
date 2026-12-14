@@ -55,10 +55,10 @@ class RosterController extends Controller
         if (Schema::hasColumn('contracts', 'type')) {
             $contractQuery->where('type', 'player');
         }
-        if (Schema::hasColumn('contracts', 'is_active')) {
-            $contractQuery->where('is_active', true);
-        } elseif (Schema::hasColumn('contracts', 'status')) {
+        if (Schema::hasColumn('contracts', 'status')) {
             $contractQuery->where('status', 'active');
+        } elseif (Schema::hasColumn('contracts', 'is_active')) {
+            $contractQuery->where('is_active', true);
         }
 
         $contracts = $contractQuery
